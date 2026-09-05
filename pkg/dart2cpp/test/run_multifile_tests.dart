@@ -1,4 +1,5 @@
 #!/usr/bin/env dart
+
 /// 多文件 / 多 package C++ 发射测试驱动。
 ///
 /// 每个用例是一个目录，内含入口 entry.dart（可 import 本地文件或 package:）。
@@ -6,7 +7,7 @@
 ///   1. `dart run` 入口，记录 Dart VM 期望输出；
 ///   2. `dart compile kernel` 生成 dill；
 ///   3. emitCppFilesFromComponent 逐库生成 .cpp + 共享头 + build.sh；
-///   4. clang++ 编译并链接全部 .cpp；
+///   4. 在项目内的 .dart_tool/dart2cpp_tests/ 中执行生成的 build.sh；
 ///   5. 运行二进制，过滤运行时诊断行后与期望输出逐行比对。
 import 'dart:io';
 import 'package:kernel/kernel.dart';
@@ -38,6 +39,7 @@ final List<_Case> _cases = [
   _Case('multifile_basic', 'test/multifile/basic', 'entry.dart'),
   _Case('multifile_pkgcase', 'test/multifile/pkgcase', 'entry.dart',
       packagesFile: 'package_config.json'),
+  _Case('multifile_linkage', 'test/multifile/linkage', 'entry.dart'),
 ];
 
 Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
@@ -46,8 +48,13 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
 
   final caseDir = '${pkgRoot}/${c.dir}';
   final entryPath = '$caseDir/${c.entry}';
-  final dillPath = '/tmp/${c.name}.dill';
-  final outDir = '/tmp/${c.name}_out';
+  final artifactDir =
+      Directory('$pkgRoot/.dart_tool/dart2cpp_tests/multifile/${c.name}');
+  if (artifactDir.existsSync()) artifactDir.deleteSync(recursive: true);
+  artifactDir.createSync(recursive: true);
+  final dillPath = '${artifactDir.path}/${c.name}.dill';
+  final outDir = '${artifactDir.path}/out';
+  print('  📁 测试产物: ${artifactDir.path}');
 
   // 期望输出（Dart VM）
   final runArgs = <String>[];
@@ -85,7 +92,7 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
   CppEmissionResult emitted;
   try {
     emitted = emitCppFilesFromComponent(component, outDir,
-        runtimeIncludeDir: '$pkgRoot/lib/platform/cpp');
+        runtimeIncludeDir: '$pkgRoot/lib/platform/cpp', programName: c.name);
   } catch (e, st) {
     print('  ❌ C++ 生成异常: $e\n$st');
     return false;
@@ -96,21 +103,25 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
     print('     cpp:    $p');
   }
 
-  // 3. 编译 + 链接
-  final binPath = '$outDir/${c.name}_bin';
-  final compileArgs = ['-std=c++17', '-Wno-c99-designator',
-      '-I', '$pkgRoot/lib/platform/cpp', '-I', outDir,
-      ...emitted.cppPaths, '-o', binPath];
-  final cc = await Process.run('clang++', compileArgs);
-  if (cc.exitCode != 0) {
-    print('  ❌ C++ 编译/链接失败:\n${cc.stderr}');
+  // 3. 使用交付产物 build.sh 编译 + 链接
+  final buildScript = emitted.buildScriptPath;
+  if (buildScript == null) {
+    print('  ❌ 未生成 build.sh');
     return false;
   }
-  print('  ✅ C++ 编译链接成功');
+  final build = await Process.run(
+    'bash',
+    [buildScript],
+    workingDirectory: outDir,
+  );
+  if (build.exitCode != 0) {
+    print('  ❌ build.sh 编译/链接失败:\n${build.stdout}\n${build.stderr}');
+    return false;
+  }
+  print('  ✅ build.sh 编译链接成功');
 
   // 4. 运行
-  await Process.run('chmod', ['+x', binPath]);
-  await Process.run('xattr', ['-cr', binPath]);
+  final binPath = '$outDir/${c.name}';
   final run = await Process.run(binPath, [], workingDirectory: outDir);
   if (run.exitCode != 0) {
     print('  ❌ 运行失败 (exit ${run.exitCode}):\n${run.stdout}\n${run.stderr}');
@@ -133,11 +144,55 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
   return false;
 }
 
+Future<bool> _runCliModeSwitch(String pkgRoot, String dartExe) async {
+  print('\n${'─' * 60}');
+  print('📦 CLI 用例: multi-file → --single');
+
+  final artifactDir =
+      Directory('$pkgRoot/.dart_tool/dart2cpp_tests/cli_mode_switch');
+  if (artifactDir.existsSync()) artifactDir.deleteSync(recursive: true);
+  artifactDir.createSync(recursive: true);
+  final outDir = Directory('${artifactDir.path}/out')..createSync();
+  final source = '$pkgRoot/test/multifile/basic/entry.dart';
+  final tool = '$pkgRoot/tool/convert_dual.dart';
+
+  final multi = await Process.run(dartExe, [tool, source, outDir.path]);
+  if (multi.exitCode != 0) {
+    print('  ❌ 多文件 CLI 生成失败:\n${multi.stdout}\n${multi.stderr}');
+    return false;
+  }
+  if (!File('${outDir.path}/build.sh').existsSync()) {
+    print('  ❌ 多文件 CLI 未生成 build.sh');
+    return false;
+  }
+
+  final single =
+      await Process.run(dartExe, [tool, source, outDir.path, '--single']);
+  if (single.exitCode != 0) {
+    print('  ❌ 单文件 CLI 生成失败:\n${single.stdout}\n${single.stderr}');
+    return false;
+  }
+
+  final stale = outDir.listSync().whereType<File>().where((file) {
+    final name = file.uri.pathSegments.last;
+    return name == 'build.sh' ||
+        name.endsWith('.h') ||
+        (name.endsWith('.cpp') && name != 'entry.cpp');
+  }).toList();
+  if (stale.isNotEmpty) {
+    print('  ❌ --single 后残留多文件产物: ${stale.map((f) => f.path).join(', ')}');
+    return false;
+  }
+  print('  ✅ --single 已清理旧多文件产物');
+  return true;
+}
+
 Future<void> main() async {
   // pkg/dart2cpp 根目录（本脚本位于 test/ 下），规范化路径
   final scriptDir = File(Platform.script.toFilePath()).parent.path;
   final pkgRoot = Directory('$scriptDir/..').resolveSymbolicLinksSync();
-  final dartExe = Platform.resolvedExecutable;
+  final dartExe =
+      Platform.environment['DART_SDK_BIN'] ?? Platform.resolvedExecutable;
 
   var pass = 0;
   final results = <String, bool>{};
@@ -146,11 +201,14 @@ Future<void> main() async {
     results[c.name] = ok;
     if (ok) pass++;
   }
+  final cliOk = await _runCliModeSwitch(pkgRoot, dartExe);
+  results['cli_mode_switch'] = cliOk;
+  if (cliOk) pass++;
 
   print('\n${'=' * 60}');
-  print('多文件测试汇总: $pass / ${_cases.length} 通过');
+  print('多文件测试汇总: $pass / ${results.length} 通过');
   results.forEach((name, ok) {
     print('  ${ok ? '✅' : '❌'} $name');
   });
-  if (pass != _cases.length) exitCode = 1;
+  if (pass != results.length) exitCode = 1;
 }

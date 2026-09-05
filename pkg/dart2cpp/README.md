@@ -27,6 +27,9 @@ dart test/run_all_restorer_tests.dart   # Kernel compile → C++ generate → C+
 dart test/run_multifile_tests.dart      # Multi-file / multi-package emission (runtime diff vs dart run)
 ```
 
+Multi-file test artifacts are built and executed under
+`.dart_tool/dart2cpp_tests/` in this project.
+
 ### Convert a Dart File
 
 ```bash
@@ -75,7 +78,8 @@ String cpp = emitCppFromComponent(component);
 CppEmissionResult result = emitCppFilesFromComponent(
   component,
   outDir,
-  runtimeIncludeDir: 'lib/platform/cpp',
+  // Relative paths are resolved from the generator's working directory.
+  runtimeIncludeDir: '/absolute/path/to/dart2cpp/lib/platform/cpp',
 );
 ```
 
