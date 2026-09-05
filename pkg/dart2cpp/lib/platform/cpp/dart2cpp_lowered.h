@@ -5,6 +5,7 @@
 // 提供完整的运行时支持。
 //
 // 组件清单：
+//   P. 平台抽象层 — PlatformTime / PlatformIO（不可跨端调用的唯一集中点）
 //   1. AnyGC — GC 管理基类
 //   2. GC — Cheney 半空间整理（小对象）+ 大对象/不可移动标记清除
 //   3. 异常层级 — DartException / DartStateError / ...
@@ -51,6 +52,80 @@
 #endif
 
 // ============================================================================
+// P. 平台抽象层 — 不可跨端（OS/目标绑定）调用的集中点（仅静态方法）
+// ============================================================================
+// 约定：运行时与生成代码不得直接触碰平台能力（stdout 写出、civil 时间
+// ⇄ epoch 换算、本地时区分解、墙钟时钟源等），一律经本节静态方法转发。
+// 移植到新目标（Windows / WASM / 嵌入式 / 无 stdout 环境）时，
+// 只需替换本节实现，其余代码与生成代码零改动。
+
+/// 平台时间能力
+struct PlatformTime {
+    /// 当前墙钟时间（Unix epoch 微秒）
+    static int64_t nowWallClockMicros() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    /// civil 时间（struct tm 字段布局）→ epoch 秒。
+    /// utc=true 走 UTC 换算；false 按本地时区。
+    /// 平台点：POSIX timegm()（Windows 为 _mkgmtime()）/ C 标准 mktime()。
+    /// mktime 可能就地规范化入参，故对副本操作，语义与直接调用一致。
+    static int64_t civilToEpochSeconds(const struct tm& t, bool utc) {
+        struct tm copy = t;
+#if defined(_WIN32)
+        if (utc) return static_cast<int64_t>(_mkgmtime(&copy));
+#else
+        if (utc) return static_cast<int64_t>(timegm(&copy));
+#endif
+        return static_cast<int64_t>(mktime(&copy));
+    }
+
+    /// epoch 秒 → civil 时间分解（写入 out）。
+    /// utc=true 用 UTC，false 用本地时区。成功返回 true。
+    /// 平台点：优先可重入的 POSIX gmtime_r/localtime_r
+    /// （Windows 为 gmtime_s/localtime_s），避免静态缓冲的线程不安全版本。
+    static bool breakdown(int64_t epochSeconds, bool utc, struct tm* out) {
+        time_t t = static_cast<time_t>(epochSeconds);
+#if defined(_WIN32)
+        return utc ? gmtime_s(out, &t) == 0 : localtime_s(out, &t) == 0;
+#else
+        struct tm* r = utc ? gmtime_r(&t, out) : localtime_r(&t, out);
+        return r != nullptr;
+#endif
+    }
+};
+
+/// 平台输出能力（Dart print 的唯一落地通道）
+struct PlatformIO {
+    /// 输出落地函数：接收一行内容（不含换行符），由实现自行决定去向
+    using Sink = void(*)(const char* data, size_t len);
+
+private:
+    inline static Sink _sink = nullptr;  // null → 默认 stdout
+
+public:
+    /// 替换输出落地（无 stdout 的目标平台在此挂接）；返回前一个 sink
+    static Sink setSink(Sink sink) {
+        Sink prev = _sink;
+        _sink = sink;
+        return prev;
+    }
+    static Sink sink() { return _sink; }
+
+    /// 写一行：默认路径追加 '\n' 并刷新（对齐原 std::endl 语义）
+    static void printLine(const char* data, size_t len) {
+        if (_sink) { _sink(data, len); return; }
+        if (len > 0) std::cout.write(data, static_cast<std::streamsize>(len));
+        std::cout << std::endl;
+    }
+    /// 写一行（C 字符串，长度按 strlen；null 以 "(null)" 兜底）
+    static void printLine(const char* data) {
+        printLine(data ? data : "(null)", data ? std::strlen(data) : 0);
+    }
+};
+
+// ============================================================================
 // 0. string / StringPool — 两层字符串体系
 // ============================================================================
 // 第一层 StringPool：全局字符串池，hashmap（hash → 桶）存储 char* 及
@@ -88,6 +163,9 @@ private:
     }
 
 public:
+    /// 计算内容 hash（供调用方先算 hash 再走 acquireOwn 免拷贝路径）
+    static size_t hashContent(const char* data, size_t len) { return _hashContent(data, len); }
+
     StringPool(const StringPool&) = delete;
     StringPool& operator=(const StringPool&) = delete;
 
@@ -125,6 +203,28 @@ public:
         e->data = buf;
         e->length = len;
         e->hash = h;
+        e->refCount = 1;
+        bucket.push_back(e);
+        return e;
+    }
+
+    /// acquire 的零二次拷贝变体：buf 为调用方 new char[] 分配（所有权转移）。
+    /// 池中已有相同内容时释放 buf 复用已有条目；未命中时直接接管 buf 入池。
+    /// 行为与 acquire(data, len) 完全一致，仅免去命中场景下的重复拷贝。
+    Entry* acquireOwn(char* ownedBuf, size_t len, size_t hash) {
+        std::vector<Entry*>& bucket = _buckets[hash];
+        for (size_t i = 0; i < bucket.size(); i++) {
+            Entry* e = bucket[i];
+            if (e->length == len && (len == 0 || std::memcmp(e->data, ownedBuf, len) == 0)) {
+                e->refCount++;
+                delete[] ownedBuf;
+                return e;
+            }
+        }
+        Entry* e = new Entry();
+        e->data = ownedBuf;
+        e->length = len;
+        e->hash = hash;
         e->refCount = 1;
         bucket.push_back(e);
         return e;
@@ -168,6 +268,14 @@ private:
         _entry = next;
     }
 
+    /// _reassign 的零二次拷贝变体：buf 为调用方 new char[] 分配（所有权转移）
+    void _reassignOwn(char* buf, size_t len, size_t hash) {
+        StringPool& pool = StringPool::instance();
+        StringPool::Entry* next = pool.acquireOwn(buf, len, hash);
+        if (_entry) pool.release(_entry);
+        _entry = next;
+    }
+
 public:
     string() : _entry(StringPool::instance().acquire("", 0)) {}
     string(const char* s)
@@ -180,8 +288,8 @@ public:
         char* buf = new char[count + 1];
         if (count > 0) std::memset(buf, static_cast<unsigned char>(c), count);
         buf[count] = '\0';
-        _entry = StringPool::instance().acquire(buf, count);
-        delete[] buf;
+        StringPool& pool = StringPool::instance();
+        _entry = pool.acquireOwn(buf, count, pool.hashContent(buf, count));
     }
     string(const string& other) : _entry(other._entry) {
         if (_entry) _entry->refCount++;
@@ -249,7 +357,7 @@ public:
     bool operator!=(const char* other) const { return !(*this == other); }
     bool operator<(const string& other) const { return _view() < other._view(); }
 
-    // ── 拼接（生成新内容并重新入池） ──
+    // ── 拼接（生成新内容并重新入池；acquireOwn 免二次拷贝） ──
     string& operator+=(const string& other) {
         if (other.empty()) return *this;
         size_t newLen = size() + other.size();
@@ -257,8 +365,7 @@ public:
         std::memcpy(buf, c_str(), size());
         std::memcpy(buf + size(), other.c_str(), other.size());
         buf[newLen] = '\0';
-        _reassign(buf, newLen);
-        delete[] buf;
+        _reassignOwn(buf, newLen, StringPool::hashContent(buf, newLen));
         return *this;
     }
     string& operator+=(const char* s) {
@@ -269,8 +376,7 @@ public:
         std::memcpy(buf, c_str(), size());
         std::memcpy(buf + size(), s, slen);
         buf[newLen] = '\0';
-        _reassign(buf, newLen);
-        delete[] buf;
+        _reassignOwn(buf, newLen, StringPool::hashContent(buf, newLen));
         return *this;
     }
     string& operator+=(char c) {
@@ -279,8 +385,7 @@ public:
         std::memcpy(buf, c_str(), size());
         buf[size()] = c;
         buf[newLen] = '\0';
-        _reassign(buf, newLen);
-        delete[] buf;
+        _reassignOwn(buf, newLen, StringPool::hashContent(buf, newLen));
         return *this;
     }
 
@@ -297,8 +402,7 @@ public:
         std::memcpy(buf + pos, str.c_str(), str.size());
         std::memcpy(buf + pos + str.size(), c_str() + pos + count, curLen - pos - count);
         buf[newLen] = '\0';
-        _reassign(buf, newLen);
-        delete[] buf;
+        _reassignOwn(buf, newLen, StringPool::hashContent(buf, newLen));
         return *this;
     }
 
@@ -5156,33 +5260,31 @@ template<typename T> AsyncStateMachine<T>* AsyncStateMachine_new(AsyncStateMachi
 // 9. 语义包装 — dart_print / StringBuffer
 // ============================================================================
 
-/// 替代 Dart 的 print()，支持各种类型
+// _toStr 数值格式化重载（定义见“10. 辅助函数”；此处提前声明供 dart_print 复用）
+inline string _toStr(int64_t v);
+inline string _toStr(double v);
+
+/// 替代 Dart 的 print()，支持各种类型；输出统一经 PlatformIO（可重定向）
 inline void dart_print(int64_t value) {
-    std::cout << value << std::endl;
+    string s = _toStr(value);
+    PlatformIO::printLine(s.c_str(), s.size());
 }
 
 inline void dart_print(double value) {
-    std::ostringstream oss;
-    oss << value;
-    auto tmp = oss.str();
-    string s(tmp.data(), tmp.size());
-    if (s.find('.') == string::npos && s.find('e') == string::npos &&
-        s.find('i') == string::npos && s.find('n') == string::npos) {
-        s += ".0";
-    }
-    std::cout << s << std::endl;
+    string s = _toStr(value);
+    PlatformIO::printLine(s.c_str(), s.size());
 }
 
 inline void dart_print(bool value) {
-    std::cout << (value ? "true" : "false") << std::endl;
+    PlatformIO::printLine(value ? "true" : "false");
 }
 
 inline void dart_print(const string& value) {
-    std::cout << value << std::endl;
+    PlatformIO::printLine(value.c_str(), value.size());
 }
 
 inline void dart_print(const char* value) {
-    std::cout << value << std::endl;
+    PlatformIO::printLine(value);
 }
 
 /// dart_print 重载 — 任意 GC 管理的对象指针（List*, Map* 等）
@@ -5190,30 +5292,24 @@ template<typename T>
 inline typename std::enable_if<std::is_base_of<AnyGC, T>::value &&
     !std::is_same<T, AnyGC>::value && !std::is_same<T, string>::value, void>::type
 dart_print(T* value) {
-    if (!value) {
-        std::cout << "null" << std::endl;
-    } else {
-        std::cout << dart_str(value) << std::endl;
-    }
+    string s = value ? dart_str(value) : string("null");
+    PlatformIO::printLine(s.c_str(), s.size());
 }
 
 /// dart_print 重载 — AnyGC* 基类指针
 inline void dart_print(AnyGC* value) {
-    if (!value) {
-        std::cout << "null" << std::endl;
-    } else {
-        std::cout << _anyToString(value) << std::endl;
-    }
+    string s = value ? _anyToString(value) : string("null");
+    PlatformIO::printLine(s.c_str(), s.size());
 }
 
 /// dart_print 重载 — 异常类型
 inline void dart_print(const std::exception& e) {
-    std::cout << e.what() << std::endl;
+    PlatformIO::printLine(e.what());
 }
 
 /// dart_print 重载 — nullptr
 inline void dart_print(std::nullptr_t) {
-    std::cout << "null" << std::endl;
+    PlatformIO::printLine("null");
 }
 
 struct StringBufferClassInfo : ClassInfo {
@@ -5226,6 +5322,8 @@ struct StringBufferClassInfo : ClassInfo {
 };
 
 /// StringBuffer — 替代 Dart 的 StringBuffer
+/// 注意：_buf 使用 std::ostringstream 是对外契约 —— cpp_emitter 生成的代码
+/// 会直接访问 sb->_buf.str()，不可更换存储类型。
 struct StringBuffer : AnyGC {
     static const StringBufferClassInfo _classInfo;
     std::ostringstream _buf;
@@ -5407,13 +5505,12 @@ inline string _toStr(const MapEntry<K, V>& entry) {
     return "MapEntry(" + _toStr(entry.key) + ": " + _toStr(entry.value) + ")";
 }
 
-/// dart_str — 字符串插值辅助（可变参数拼接）
+/// dart_str — 字符串插值辅助（可变参数拼接；直接走 string 拼接，免 ostringstream 中转拷贝）
 template<typename... Args>
 string dart_str(Args&&... args) {
-    std::ostringstream oss;
-    (void)(int[]){0, ((oss << _toStr(std::forward<Args>(args))), 0)...};
-    auto tmp = oss.str();
-    return string(tmp.data(), tmp.size());
+    string result;
+    (void)(int[]){0, ((result += _toStr(std::forward<Args>(args))), 0)...};
+    return result;
 }
 
 // ============================================================================
@@ -5808,13 +5905,7 @@ struct DateTime : AnyGC {
         t.tm_hour = static_cast<int>(hour);
         t.tm_min = static_cast<int>(minute);
         t.tm_sec = static_cast<int>(second);
-        time_t time;
-        if (utc) {
-            time = timegm(&t);
-        } else {
-            time = mktime(&t);
-        }
-        _epochUs = static_cast<int64_t>(time) * 1000000 + millisecond * 1000 + microsecond;
+        _epochUs = PlatformTime::civilToEpochSeconds(t, utc) * 1000000 + millisecond * 1000 + microsecond;
     }
 
     // ── tm 缓存（_epochUs 不可变，缓存有效期为对象生命周期） ──
@@ -5822,9 +5913,7 @@ struct DateTime : AnyGC {
     mutable bool _tmValid = false;
     const struct tm* getTm() const {
         if (!_tmValid) {
-            time_t time = static_cast<time_t>(_epochUs / 1000000);
-            struct tm* t = _isUtc ? std::gmtime(&time) : std::localtime(&time);
-            if (t) { _cachedTm = *t; _tmValid = true; }
+            _tmValid = PlatformTime::breakdown(_epochUs / 1000000, _isUtc, &_cachedTm);
         }
         return _tmValid ? &_cachedTm : nullptr;
     }
@@ -5832,10 +5921,7 @@ struct DateTime : AnyGC {
     // ── 静态工厂（指针语义：GC 堆分配） ──
 
     static DateTime* now() {
-        auto now = std::chrono::system_clock::now();
-        auto us = std::chrono::duration_cast<std::chrono::microseconds>(
-            now.time_since_epoch()).count();
-        return GC::allocateLocal(new DateTime(static_cast<int64_t>(us), false, _MicrosecondsTag{}));
+        return GC::allocateLocal(new DateTime(PlatformTime::nowWallClockMicros(), false, _MicrosecondsTag{}));
     }
 
     static DateTime* utc(int64_t year, int64_t month = 1, int64_t day = 1,
@@ -5850,17 +5936,17 @@ struct DateTime : AnyGC {
         if (sscanf(formattedString.c_str(), "%d-%d-%dT%d:%d:%d.%d",
                    &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec, &ms) >= 3) {
             t.tm_year -= 1900; t.tm_mon -= 1;
-            return GC::allocateLocal(new DateTime(static_cast<int64_t>(timegm(&t)) * 1000000 + ms * 1000, true, _MicrosecondsTag{}));
+            return GC::allocateLocal(new DateTime(PlatformTime::civilToEpochSeconds(t, true) * 1000000 + ms * 1000, true, _MicrosecondsTag{}));
         }
         if (sscanf(formattedString.c_str(), "%d-%d-%d %d:%d:%d.%d",
                    &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec, &ms) >= 3) {
             t.tm_year -= 1900; t.tm_mon -= 1;
-            return GC::allocateLocal(new DateTime(static_cast<int64_t>(mktime(&t)) * 1000000 + ms * 1000, false, _MicrosecondsTag{}));
+            return GC::allocateLocal(new DateTime(PlatformTime::civilToEpochSeconds(t, false) * 1000000 + ms * 1000, false, _MicrosecondsTag{}));
         }
         if (sscanf(formattedString.c_str(), "%d-%d-%d",
                    &t.tm_year, &t.tm_mon, &t.tm_mday) >= 3) {
             t.tm_year -= 1900; t.tm_mon -= 1;
-            return GC::allocateLocal(new DateTime(static_cast<int64_t>(mktime(&t)) * 1000000, false, _MicrosecondsTag{}));
+            return GC::allocateLocal(new DateTime(PlatformTime::civilToEpochSeconds(t, false) * 1000000, false, _MicrosecondsTag{}));
         }
         throw DartFormatException("Invalid date format: " + formattedString);
     }
