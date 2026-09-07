@@ -11,20 +11,21 @@
 // ============================================================================
 
 // Forward declarations for string helpers used in StringBox ClassInfo dispatch
-inline string string_toUpper(const string& s);
-inline string string_toLower(const string& s);
-inline string string_trim(const string& s);
-inline string string_trimLeft(const string& s);
-inline string string_trimRight(const string& s);
-inline string string_replaceFirst(const string& s, const string& from, const string& to, int64_t start);
-inline string string_replaceRange(const string& s, int64_t start, int64_t end, const string& replacement);
-inline string string_padLeft(const string& s, int64_t width, const string& padding);
-inline string string_padRight(const string& s, int64_t width, const string& padding);
-inline int64_t string_lastIndexOf(const string& s, const string& pattern, int64_t start);
-inline int64_t string_codeUnitAt(const string& s, int64_t index);
-inline string string_fromCharCode(int64_t code);
-inline string string_fromCharCodes(AnyGC* list);
-inline string double_toStringAsExponential(double value, int64_t fracDigits);
+// （定义在 dart2cpp_string_ops.cpp，非 inline 声明与其定义一致）
+string string_toUpper(const string& s);
+string string_toLower(const string& s);
+string string_trim(const string& s);
+string string_trimLeft(const string& s);
+string string_trimRight(const string& s);
+string string_replaceFirst(const string& s, const string& from, const string& to, int64_t start);
+string string_replaceRange(const string& s, int64_t start, int64_t end, const string& replacement);
+string string_padLeft(const string& s, int64_t width, const string& padding);
+string string_padRight(const string& s, int64_t width, const string& padding);
+int64_t string_lastIndexOf(const string& s, const string& pattern, int64_t start);
+int64_t string_codeUnitAt(const string& s, int64_t index);
+string string_fromCharCode(int64_t code);
+string string_fromCharCodes(AnyGC* list);
+string double_toStringAsExponential(double value, int64_t fracDigits);
 
 // ClassInfo subclasses — 无运行期构造函数，静态实例用 constexpr 聚合赋值
 struct IntBoxClassInfo : ClassInfo {};
@@ -173,132 +174,7 @@ inline string _anyToString(AnyGC* val) {
     return "Instance";
 }
 
-// ── Box type ClassInfo method definitions (after _box is available) ──
-
-inline AnyGC* IntBox::_vptr_toString(AnyGC* self) {
-    char buf[24];
-    snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(static_cast<IntBox*>(self)->value));
-    return _box(string(buf));
-}
-inline AnyGC* IntBox::_vptr_runtimeType(AnyGC*) {
-    return _box(string("int"));
-}
-inline int64_t IntBox::_vptr_compareTo(AnyGC* self, AnyGC* other) {
-    int64_t a = static_cast<IntBox*>(self)->value;
-    int64_t b = dynAs<int64_t>(other);
-    return static_cast<int64_t>(a > b ? 1 : (a < b ? -1 : 0));
-}
-inline bool IntBox::_vptr_eq(AnyGC* self, AnyGC* other) {
-    return static_cast<IntBox*>(self)->value == dynAs<int64_t>(other);
-}
-inline int64_t IntBox::_vptr_hashCode(AnyGC* self) {
-    return static_cast<int64_t>(std::hash<int64_t>{}(static_cast<IntBox*>(self)->value));
-}
-
-inline AnyGC* DoubleBox::_vptr_toString(AnyGC* self) {
-    std::ostringstream oss;
-    oss << static_cast<DoubleBox*>(self)->value;
-    return _box(oss.str());
-}
-inline AnyGC* DoubleBox::_vptr_runtimeType(AnyGC*) {
-    return _box(string("double"));
-}
-inline int64_t DoubleBox::_vptr_compareTo(AnyGC* self, AnyGC* other) {
-    double a = static_cast<DoubleBox*>(self)->value;
-    double b = dynAs<double>(other);
-    return static_cast<int64_t>(a > b ? 1 : (a < b ? -1 : 0));
-}
-inline bool DoubleBox::_vptr_eq(AnyGC* self, AnyGC* other) {
-    return static_cast<DoubleBox*>(self)->value == dynAs<double>(other);
-}
-inline int64_t DoubleBox::_vptr_hashCode(AnyGC* self) {
-    return static_cast<int64_t>(std::hash<double>{}(static_cast<DoubleBox*>(self)->value));
-}
-
-inline AnyGC* BoolBox::_vptr_toString(AnyGC* self) {
-    return _box(static_cast<BoolBox*>(self)->value ? "true" : "false");
-}
-inline AnyGC* BoolBox::_vptr_runtimeType(AnyGC*) {
-    return _box(string("bool"));
-}
-inline int64_t BoolBox::_vptr_compareTo(AnyGC* self, AnyGC* other) {
-    bool a = static_cast<BoolBox*>(self)->value;
-    bool b = dynAs<bool>(other);
-    return static_cast<int64_t>(a == b ? 0 : (a ? 1 : -1));
-}
-inline bool BoolBox::_vptr_eq(AnyGC* self, AnyGC* other) {
-    return static_cast<BoolBox*>(self)->value == dynAs<bool>(other);
-}
-inline int64_t BoolBox::_vptr_hashCode(AnyGC* self) {
-    return static_cast<int64_t>(static_cast<BoolBox*>(self)->value ? 1 : 0);
-}
-
-inline AnyGC* StringBox::_vptr_toString(AnyGC* self) {
-    return _box(static_cast<StringBox*>(self)->value);
-}
-inline AnyGC* StringBox::_vptr_runtimeType(AnyGC*) {
-    return _box(string("String"));
-}
-inline AnyGC* StringBox::_vptr_toUpperCase(AnyGC* self) {
-    return _box(string_toUpper(static_cast<StringBox*>(self)->value));
-}
-inline AnyGC* StringBox::_vptr_toLowerCase(AnyGC* self) {
-    return _box(string_toLower(static_cast<StringBox*>(self)->value));
-}
-inline bool StringBox::_vptr_contains(AnyGC* self, AnyGC* other) {
-    return static_cast<StringBox*>(self)->value.find(dynAs<string>(other)) != string::npos;
-}
-inline int64_t StringBox::_vptr_length(AnyGC* self) {
-    return static_cast<int64_t>(static_cast<StringBox*>(self)->value.size());
-}
-inline AnyGC* StringBox::_vptr_trim(AnyGC* self) {
-    return _box(string_trim(static_cast<StringBox*>(self)->value));
-}
-inline AnyGC* StringBox::_vptr_trimLeft(AnyGC* self) {
-    return _box(string_trimLeft(static_cast<StringBox*>(self)->value));
-}
-inline AnyGC* StringBox::_vptr_trimRight(AnyGC* self) {
-    return _box(string_trimRight(static_cast<StringBox*>(self)->value));
-}
-inline AnyGC* StringBox::_vptr_replaceFirst(AnyGC* self, AnyGC* from, AnyGC* to, AnyGC* start) {
-    const auto& s = static_cast<StringBox*>(self)->value;
-    int64_t st = start ? dynAs<int64_t>(start) : 0;
-    return _box(string_replaceFirst(s, dynAs<string>(from), dynAs<string>(to), st));
-}
-inline AnyGC* StringBox::_vptr_replaceRange(AnyGC* self, AnyGC* start, AnyGC* end, AnyGC* replacement) {
-    const auto& s = static_cast<StringBox*>(self)->value;
-    return _box(string_replaceRange(s, dynAs<int64_t>(start), dynAs<int64_t>(end), dynAs<string>(replacement)));
-}
-inline AnyGC* StringBox::_vptr_padLeft(AnyGC* self, AnyGC* width, AnyGC* padding) {
-    const auto& s = static_cast<StringBox*>(self)->value;
-    string pad = padding ? dynAs<string>(padding) : string(" ");
-    return _box(string_padLeft(s, dynAs<int64_t>(width), pad));
-}
-inline AnyGC* StringBox::_vptr_padRight(AnyGC* self, AnyGC* width, AnyGC* padding) {
-    const auto& s = static_cast<StringBox*>(self)->value;
-    string pad = padding ? dynAs<string>(padding) : string(" ");
-    return _box(string_padRight(s, dynAs<int64_t>(width), pad));
-}
-inline int64_t StringBox::_vptr_lastIndexOf(AnyGC* self, AnyGC* pattern, AnyGC* start) {
-    const auto& s = static_cast<StringBox*>(self)->value;
-    int64_t st = start ? dynAs<int64_t>(start) : static_cast<int64_t>(s.size()) - 1;
-    return string_lastIndexOf(s, dynAs<string>(pattern), st);
-}
-inline int64_t StringBox::_vptr_codeUnitAt(AnyGC* self, AnyGC* index) {
-    const auto& s = static_cast<StringBox*>(self)->value;
-    return string_codeUnitAt(s, dynAs<int64_t>(index));
-}
-inline int64_t StringBox::_vptr_compareTo(AnyGC* self, AnyGC* other) {
-    const auto& a = static_cast<StringBox*>(self)->value;
-    string b = dynAs<string>(other);
-    return static_cast<int64_t>(a.compare(b));
-}
-inline bool StringBox::_vptr_eq(AnyGC* self, AnyGC* other) {
-    return static_cast<StringBox*>(self)->value == dynAs<string>(other);
-}
-inline int64_t StringBox::_vptr_hashCode(AnyGC* self) {
-    return static_cast<int64_t>(std::hash<string>{}(static_cast<StringBox*>(self)->value));
-}
+// ── Box type ClassInfo method definitions — 见 dart2cpp_box.cpp ──
 
 // ── Box ClassInfo 编译期初始化 — box 只持有 value，方法分发由调用点 inline 判定 ──
 
@@ -525,12 +401,6 @@ inline bool _predApply(TypeFunction1<bool, U>* tf, const U& value) {
     return dynAs<bool>(tf->fnPtr(tf, _boxElem<U>(value)));
 }
 
-// ── TupleBox _vptr_* definitions (deferred until _box available) ──
-inline AnyGC* TupleBox::_vptr_toString(AnyGC* self) {
-    return _box(static_cast<TupleBox*>(self)->str);
-}
-inline AnyGC* TupleBox::_vptr_runtimeType(AnyGC* self) {
-    return _box(string("Record"));
-}
+// ── TupleBox _vptr_* definitions — 见 dart2cpp_box.cpp ──
 
 #endif  // DART2CPP_BOX_H

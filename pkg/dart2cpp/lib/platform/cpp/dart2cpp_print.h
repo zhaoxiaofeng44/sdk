@@ -10,32 +10,17 @@
 // 9. 语义包装 — dart_print / StringBuffer
 // ============================================================================
 
-// _toStr 数值格式化重载（定义见“10. 辅助函数”；此处提前声明供 dart_print 复用）
-inline string _toStr(int64_t v);
-inline string _toStr(double v);
+// _toStr 数值格式化重载（定义在 dart2cpp_string_ops.cpp；非 inline 声明与其定义一致）
+string _toStr(int64_t v);
+string _toStr(double v);
 
-/// 替代 Dart 的 print()，支持各种类型；输出统一经 PlatformIO（可重定向）
-inline void dart_print(int64_t value) {
-    string s = _toStr(value);
-    PlatformIO::printLine(s.c_str(), s.size());
-}
-
-inline void dart_print(double value) {
-    string s = _toStr(value);
-    PlatformIO::printLine(s.c_str(), s.size());
-}
-
-inline void dart_print(bool value) {
-    PlatformIO::printLine(value ? "true" : "false");
-}
-
-inline void dart_print(const string& value) {
-    PlatformIO::printLine(value.c_str(), value.size());
-}
-
-inline void dart_print(const char* value) {
-    PlatformIO::printLine(value);
-}
+/// 替代 Dart 的 print()，支持各种类型；输出统一经 PlatformIO（可重定向）。
+/// 非模板重载定义见 dart2cpp_print.cpp；dart_print<T*> 模板保持头内。
+void dart_print(int64_t value);
+void dart_print(double value);
+void dart_print(bool value);
+void dart_print(const string& value);
+void dart_print(const char* value);
 
 /// dart_print 重载 — 任意 GC 管理的对象指针（List*, Map* 等）
 template<typename T>
@@ -47,20 +32,13 @@ dart_print(T* value) {
 }
 
 /// dart_print 重载 — AnyGC* 基类指针
-inline void dart_print(AnyGC* value) {
-    string s = value ? _anyToString(value) : string("null");
-    PlatformIO::printLine(s.c_str(), s.size());
-}
+void dart_print(AnyGC* value);
 
 /// dart_print 重载 — 异常类型
-inline void dart_print(const std::exception& e) {
-    PlatformIO::printLine(e.what());
-}
+void dart_print(const std::exception& e);
 
 /// dart_print 重载 — nullptr
-inline void dart_print(std::nullptr_t) {
-    PlatformIO::printLine("null");
-}
+void dart_print(std::nullptr_t);
 
 struct StringBufferClassInfo : ClassInfo {
     constexpr StringBufferClassInfo();
@@ -83,81 +61,30 @@ struct StringBuffer : AnyGC {
         GC::allocateLocal(this);
     }
 
-    // ── ClassInfo dispatch ──
-    static AnyGC* _vptr_toString(AnyGC* self) {
-        return _box(static_cast<StringBuffer*>(self)->_buf.str());
-    }
-    static AnyGC* _vptr_runtimeType(AnyGC* self) {
-        return _box(string("StringBuffer"));
-    }
-    static int64_t _vptr_length(AnyGC* self) {
-        return static_cast<int64_t>(static_cast<StringBuffer*>(self)->_buf.tellp());
-    }
-    static bool _vptr_isEmpty(AnyGC* self) {
-        return static_cast<StringBuffer*>(self)->_buf.tellp() <= 0;
-    }
-    static bool _vptr_isNotEmpty(AnyGC* self) {
-        return static_cast<StringBuffer*>(self)->_buf.tellp() > 0;
-    }
-    static void _vptr_write(AnyGC* self, AnyGC* value) {
-        static_cast<StringBuffer*>(self)->_buf << _anyToString(value);
-    }
-    static void _vptr_writeln(AnyGC* self, AnyGC* value) {
-        auto* sb = static_cast<StringBuffer*>(self);
-        if (value) sb->_buf << _anyToString(value);
-        sb->_buf << "\n";
-    }
-    static void _vptr_writeAll(AnyGC* self, AnyGC* objects, AnyGC* separator) {
-        auto* sb = static_cast<StringBuffer*>(self);
-        auto* objs = static_cast<List<AnyGC*>*>(objects);
-        string sep = separator ? dynAs<string>(separator) : "";
-        if (!objs) return;
-        for (int i = 0; i < objs->_data->_storage.size(); i++) {
-            if (i > 0) sb->_buf << sep;
-            sb->_buf << _anyToString(objs->_data->_storage[i]);
-        }
-    }
-    static void _vptr_writeCharCode(AnyGC* self, AnyGC* charCode) {
-        static_cast<StringBuffer*>(self)->_buf << static_cast<char>(dynAs<int64_t>(charCode));
-    }
-    static void _vptr_clear(AnyGC* self) {
-        auto* sb = static_cast<StringBuffer*>(self);
-        sb->_buf.str("");
-        sb->_buf.clear();
-    }
+    // ── ClassInfo dispatch（定义见 dart2cpp_print.cpp）──
+    static AnyGC* _vptr_toString(AnyGC* self);
+    static AnyGC* _vptr_runtimeType(AnyGC* self);
+    static int64_t _vptr_length(AnyGC* self);
+    static bool _vptr_isEmpty(AnyGC* self);
+    static bool _vptr_isNotEmpty(AnyGC* self);
+    static void _vptr_write(AnyGC* self, AnyGC* value);
+    static void _vptr_writeln(AnyGC* self, AnyGC* value);
+    static void _vptr_writeAll(AnyGC* self, AnyGC* objects, AnyGC* separator);
+    static void _vptr_writeCharCode(AnyGC* self, AnyGC* charCode);
+    static void _vptr_clear(AnyGC* self);
     static void _gcMark_impl(AnyGC* self, int flag) {}
 };
 
-// Free functions for C++-specific write overloads
-inline void string_buffer_write(StringBuffer* sb, const string& value) {
-    sb->_buf << value;
-}
-inline void string_buffer_write(StringBuffer* sb, int64_t value) {
-    sb->_buf << value;
-}
-inline void string_buffer_write(StringBuffer* sb, double value) {
-    sb->_buf << value;
-}
-inline void string_buffer_write(StringBuffer* sb, bool value) {
-    sb->_buf << (value ? "true" : "false");
-}
-inline void string_buffer_writeln(StringBuffer* sb) {
-    sb->_buf << "\n";
-}
-inline void string_buffer_writeln(StringBuffer* sb, const string& value) {
-    sb->_buf << value << "\n";
-}
-inline void string_buffer_write(StringBuffer* sb, AnyGC* value) {
-    if (value) sb->_buf << _anyToString(value);
-}
-inline void string_buffer_writeln(StringBuffer* sb, AnyGC* value) {
-    if (value) sb->_buf << _anyToString(value);
-    sb->_buf << "\n";
-}
-inline void string_buffer_clear(StringBuffer* sb) {
-    sb->_buf.str("");
-    sb->_buf.clear();
-}
+// Free functions for C++-specific write overloads（定义见 dart2cpp_print.cpp）
+void string_buffer_write(StringBuffer* sb, const string& value);
+void string_buffer_write(StringBuffer* sb, int64_t value);
+void string_buffer_write(StringBuffer* sb, double value);
+void string_buffer_write(StringBuffer* sb, bool value);
+void string_buffer_writeln(StringBuffer* sb);
+void string_buffer_writeln(StringBuffer* sb, const string& value);
+void string_buffer_write(StringBuffer* sb, AnyGC* value);
+void string_buffer_writeln(StringBuffer* sb, AnyGC* value);
+void string_buffer_clear(StringBuffer* sb);
 
 inline constexpr StringBufferClassInfo::StringBufferClassInfo() {
     typeName = "StringBuffer";

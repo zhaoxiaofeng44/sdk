@@ -400,6 +400,9 @@ class CppEmitter {
     buildScript.writeln('CXX="\${CXX:-clang++}"');
     buildScript.writeln('cd "\$(dirname "\$0")"');
     buildScript.write('"\$CXX" -std=c++17 -I $quotedRuntimeDir -I .');
+    // 运行时实现（h/cpp 拆分后冷代码在 runtimeDir/*.cpp，链接时一并编译；
+    // glob 在引号外展开，展开结果不再按空格分词，路径含空格亦安全）
+    buildScript.write(' \\\n    $quotedRuntimeDir/*.cpp');
     for (final p in cppPaths) {
       buildScript.write(' \\\n    "${File(p).uri.pathSegments.last}"');
     }

@@ -15,6 +15,8 @@ cd "$(dirname "$0")/.."
 
 CXX=clang++
 CXXFLAGS="-std=c++17 -I lib/platform/cpp"
+# 运行时实现（h/cpp 拆分后冷代码在 .cpp，链接时一并编译）
+RT_CPP="lib/platform/cpp/dart2cpp_platform.cpp lib/platform/cpp/dart2cpp_gc.cpp lib/platform/cpp/dart2cpp_async.cpp lib/platform/cpp/dart2cpp_box.cpp lib/platform/cpp/dart2cpp_print.cpp lib/platform/cpp/dart2cpp_string_ops.cpp lib/platform/cpp/dart2cpp_datetime.cpp"
 ASANFLAGS="-fsanitize=address -fno-omit-frame-pointer -g"
 OUT=cpp_output/gc_leak
 mkdir -p "$OUT"
@@ -34,7 +36,7 @@ report() {  # report <ok:0|1> <name> <detail>
 echo "══════════════════════════════════════════════════"
 echo " A. GC 语义与泄漏量化测试（ASan/LSan）"
 echo "══════════════════════════════════════════════════"
-if $CXX $CXXFLAGS $ASANFLAGS test/gc_cpp_leak_test.cpp -o "$OUT/leak_test" 2> "$OUT/leak_test_compile.log"; then
+if $CXX $CXXFLAGS $ASANFLAGS test/gc_cpp_leak_test.cpp $RT_CPP -o "$OUT/leak_test" 2> "$OUT/leak_test_compile.log"; then
     chmod +x "$OUT/leak_test" 2>/dev/null
     xattr -cr "$OUT/leak_test" 2>/dev/null || true
     if "$OUT/leak_test" > "$OUT/leak_test_out.txt" 2>&1; then
@@ -53,7 +55,7 @@ echo ""
 echo "══════════════════════════════════════════════════"
 echo " B. 逃逸场景修复验证（ASan 下须干净退出）"
 echo "══════════════════════════════════════════════════"
-if $CXX $CXXFLAGS $ASANFLAGS test/gc_cpp_escape_uaf_test.cpp -o "$OUT/uaf_test" 2> "$OUT/uaf_compile.log"; then
+if $CXX $CXXFLAGS $ASANFLAGS test/gc_cpp_escape_uaf_test.cpp $RT_CPP -o "$OUT/uaf_test" 2> "$OUT/uaf_compile.log"; then
     chmod +x "$OUT/uaf_test" 2>/dev/null
     xattr -cr "$OUT/uaf_test" 2>/dev/null || true
     for sc in U1 U2 U3 U4 U5; do
@@ -100,7 +102,7 @@ for test in "${TESTS[@]}"; do
 
     # C1: 退出时残留测量（生成文件单独编译并重命名 main，驱动不带 -Dmain）
     if $CXX $CXXFLAGS -Dmain=dart_main -c "$CPP_FILE" -o "$OUT/${test}_gen.o" 2> "$OUT/${test}_measure_compile.log" \
-        && $CXX "$OUT/${test}_gen.o" "$OUT/driver.o" -o "$OUT/${test}_measure" 2>> "$OUT/${test}_measure_compile.log"; then
+        && $CXX $CXXFLAGS "$OUT/${test}_gen.o" "$OUT/driver.o" $RT_CPP -o "$OUT/${test}_measure" 2>> "$OUT/${test}_measure_compile.log"; then
         chmod +x "$OUT/${test}_measure" 2>/dev/null
         xattr -cr "$OUT/${test}_measure" 2>/dev/null || true
         MOUT=$(timeout 60 "$OUT/${test}_measure" 2> "$OUT/${test}_measure_report.txt")
@@ -132,7 +134,7 @@ for test in "${TESTS[@]}"; do
     fi
 
     # C2: ASan 回归（含用例尾部 collect，验证无 UAF）
-    if $CXX $CXXFLAGS $ASANFLAGS "$CPP_FILE" -o "$OUT/${test}_asan" 2> "$OUT/${test}_asan_compile.log"; then
+    if $CXX $CXXFLAGS $ASANFLAGS "$CPP_FILE" $RT_CPP -o "$OUT/${test}_asan" 2> "$OUT/${test}_asan_compile.log"; then
         chmod +x "$OUT/${test}_asan" 2>/dev/null
         xattr -cr "$OUT/${test}_asan" 2>/dev/null || true
         if timeout 120 "$OUT/${test}_asan" > "$OUT/${test}_asan_out.txt" 2>&1; then
@@ -154,7 +156,7 @@ echo ""
 echo "── D: GC 性能基准（batch mark / collect）──"
 PERF_OUT="$OUT/gc_perf"
 PERF_CXXFLAGS="-std=c++17 -O2 -I lib/platform/cpp"
-if $CXX $PERF_CXXFLAGS test/gc_perf_benchmark.cpp -o "$PERF_OUT" 2> "$OUT/gc_perf_compile.log"; then
+if $CXX $PERF_CXXFLAGS test/gc_perf_benchmark.cpp $RT_CPP -o "$PERF_OUT" 2> "$OUT/gc_perf_compile.log"; then
     chmod +x "$PERF_OUT" 2>/dev/null
     xattr -cr "$PERF_OUT" 2>/dev/null || true
     if "$PERF_OUT" | tee "$OUT/gc_perf_out.txt"; then

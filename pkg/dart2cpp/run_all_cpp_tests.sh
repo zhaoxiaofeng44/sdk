@@ -21,6 +21,17 @@ PASS=0
 FAIL=0
 RESULTS=""
 
+# 运行时实现（h/cpp 拆分后冷代码在 .cpp，链接时一并编译）
+RT_CPP=(
+    lib/platform/cpp/dart2cpp_platform.cpp
+    lib/platform/cpp/dart2cpp_gc.cpp
+    lib/platform/cpp/dart2cpp_async.cpp
+    lib/platform/cpp/dart2cpp_box.cpp
+    lib/platform/cpp/dart2cpp_print.cpp
+    lib/platform/cpp/dart2cpp_string_ops.cpp
+    lib/platform/cpp/dart2cpp_datetime.cpp
+)
+
 for test in "${TESTS[@]}"; do
     echo "=========================================="
     echo "Testing: $test"
@@ -31,7 +42,7 @@ for test in "${TESTS[@]}"; do
     
     # Compile
     echo "Compiling..."
-    if ! clang++ -std=c++17 -Wno-c99-designator -I lib/platform/cpp "$CPP_FILE" -o "$BIN_FILE" 2>&1; then
+    if ! clang++ -std=c++17 -Wno-c99-designator -I lib/platform/cpp "${RT_CPP[@]}" "$CPP_FILE" -o "$BIN_FILE" 2>&1; then
         echo "❌ COMPILE FAILED"
         RESULTS+="❌ $test: COMPILE FAILED\n"
         ((FAIL++))
