@@ -68,6 +68,7 @@ struct Duration : AnyGC {
 };
 
 inline constexpr DurationClassInfo::DurationClassInfo() {
+    typeId = dart2cpp_type_id("Duration");
     typeName = "Duration";
     destroy = &_gcDestroy<Duration>;
     gcMark = &Duration::_gcMark_impl;
@@ -218,6 +219,7 @@ struct DateTime : AnyGC {
 };
 
 inline constexpr DateTimeClassInfo::DateTimeClassInfo() {
+    typeId = dart2cpp_type_id("DateTime");
     typeName = "DateTime";
     destroy = &_gcDestroy<DateTime>;
     gcMark = &DateTime::_gcMark_impl;
@@ -280,6 +282,7 @@ struct RegExpMatch : AnyGC {
 
 inline constexpr ClassInfo RegExpMatch::_classInfo = []() constexpr {
     ClassInfo ci;
+    ci.typeId = dart2cpp_type_id("RegExpMatch");
     ci.typeName = "RegExpMatch";
     ci.destroy = &_gcDestroy<RegExpMatch>;
     ci.gcMark = &RegExpMatch::_gcMark_impl;
@@ -343,6 +346,7 @@ struct RegExp : AnyGC {
 };
 
 inline constexpr RegExpClassInfo::RegExpClassInfo() {
+    typeId = dart2cpp_type_id("RegExp");
     typeName = "RegExp";
     destroy = &_gcDestroy<RegExp>;
     gcMark = &RegExp::_gcMark_impl;

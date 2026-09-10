@@ -464,6 +464,7 @@ void array_insert(Array<T>* arr, int index, const T& val) {
 
 template<typename T>
 constexpr ArrayClassInfo<T>::ArrayClassInfo() {
+    typeId = dart2cpp_type_id("Array");
     typeName = "Array";
     destroy = &_gcDestroy<Array<T>>;
     gcMark = &Array<T>::_gcMark_impl;
@@ -524,6 +525,7 @@ struct Iterator : AnyGC {
 
 template<typename T>
 constexpr IteratorClassInfo<T>::IteratorClassInfo() {
+    typeId = dart2cpp_type_id("Iterator");
     typeName = "Iterator";
     destroy = &_gcDestroy<Iterator<T>>;
     gcMark = &Iterator<T>::_gcMark_impl;
@@ -1058,6 +1060,7 @@ struct List : AnyGC {
 
 template<typename T>
 constexpr ListClassInfo<T>::ListClassInfo() {
+    typeId = dart2cpp_type_id("List");
     typeName = "List";
     destroy = &_gcDestroy<List<T>>;
     // Base ClassInfo fields
@@ -1188,6 +1191,7 @@ struct MapEntry : AnyGC {
 template<typename K, typename V>
 struct MapEntryClassInfo : ClassInfo {
     constexpr MapEntryClassInfo() {
+        typeId = dart2cpp_type_id("MapEntry");
         typeName = "MapEntry";
         destroy = &_gcDestroy<MapEntry<K, V>>;
         gcMark = &MapEntry<K, V>::_gcMark_impl;
@@ -1558,6 +1562,7 @@ struct Map : AnyGC {
 
 template<typename K, typename V>
 constexpr MapClassInfo<K, V>::MapClassInfo() {
+    typeId = dart2cpp_type_id("Map");
     typeName = "Map";
     destroy = &_gcDestroy<Map<K, V>>;
     // Base ClassInfo fields
@@ -2087,6 +2092,7 @@ struct Set : AnyGC {
 
 template<typename T>
 constexpr SetClassInfo<T>::SetClassInfo() {
+    typeId = dart2cpp_type_id("Set");
     typeName = "Set";
     destroy = &_gcDestroy<Set<T>>;
     // Base ClassInfo fields

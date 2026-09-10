@@ -2101,6 +2101,7 @@ class CppEmitter {
       final adapterInline = hasTemplate ? '' : 'inline ';
       _structBuf.writeln('$adapterInline$ifaceCiType make_$adapterName$tplArgs() {');
       _structBuf.writeln('    $ifaceCiType ci{};');
+      _structBuf.writeln('    ci.typeId = dart2cpp_type_id("$ifaceName");');
       _structBuf.writeln('    ci.typeName = "$ifaceName";');
       _structBuf.writeln('    ci._parent = &$ifaceRef;');
       for (final entry in ifaceEntriesForAdapter) {
@@ -2240,6 +2241,7 @@ class CppEmitter {
     } else {
       _structBuf.writeln('    $classInfoName$tplArgs ci{};');
     }
+    _structBuf.writeln('    ci.typeId = dart2cpp_type_id("$className");');
     _structBuf.writeln('    ci.typeName = "$className";');
     _structBuf.writeln('    ci.destroy = &_gcDestroy<$structName$tplArgs>;');
     for (final entry in vtableEntries) {

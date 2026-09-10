@@ -87,6 +87,7 @@ void string_buffer_writeln(StringBuffer* sb, AnyGC* value);
 void string_buffer_clear(StringBuffer* sb);
 
 inline constexpr StringBufferClassInfo::StringBufferClassInfo() {
+    typeId = dart2cpp_type_id("StringBuffer");
     typeName = "StringBuffer";
     destroy = &_gcDestroy<StringBuffer>;
     gcMark = &StringBuffer::_gcMark_impl;

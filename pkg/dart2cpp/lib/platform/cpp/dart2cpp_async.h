@@ -109,6 +109,7 @@ struct PromiseBase : AnyGC {
 };
 
 inline constexpr PromiseBaseClassInfo::PromiseBaseClassInfo() {
+    typeId = dart2cpp_type_id("Promise");
     typeName = "Promise";
     destroy = &_gcDestroy<PromiseBase>;
     gcMark = &PromiseBase::_gcMark_impl;
@@ -788,6 +789,7 @@ struct AsyncStateMachine : AnyGC {
 template<typename T>
 inline constexpr AsyncStateMachineClassInfo<T> AsyncStateMachine<T>::_baseClassInfo = []() constexpr {
     AsyncStateMachineClassInfo<T> ci;
+    ci.typeId = dart2cpp_type_id("AsyncStateMachine");
     ci.typeName = "AsyncStateMachine";
     ci.destroy = &_gcDestroy<AsyncStateMachine<T>>;
     ci.gcMark = &AsyncStateMachine<T>::_gcMark_impl;

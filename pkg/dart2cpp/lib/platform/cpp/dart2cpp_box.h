@@ -114,6 +114,7 @@ struct TupleBox : AnyGC {
 inline constexpr InheritNode _inh_TupleBox = { &TupleBox::_classInfo, nullptr };
 inline constexpr TupleBoxClassInfo TupleBox::_classInfo = []() constexpr {
     TupleBoxClassInfo ci{};
+    ci.typeId = dart2cpp_type_id("Record");
     ci.typeName = "Record";
     ci.destroy = &_gcDestroy<TupleBox>;
     ci.gcMark = &TupleBox::_gcMark_impl;
@@ -185,6 +186,7 @@ inline constexpr InheritNode _inh_StringBox = { &StringBox::_classInfo, nullptr 
 
 inline constexpr IntBoxClassInfo IntBox::_classInfo = []() constexpr {
     IntBoxClassInfo ci{};
+    ci.typeId = dart2cpp_type_id("int");
     ci.typeName = "int";
     ci.destroy = &_gcDestroy<IntBox>;
     ci.gcMark = &IntBox::_gcMark_impl;
@@ -199,6 +201,7 @@ inline constexpr IntBoxClassInfo IntBox::_classInfo = []() constexpr {
 
 inline constexpr DoubleBoxClassInfo DoubleBox::_classInfo = []() constexpr {
     DoubleBoxClassInfo ci{};
+    ci.typeId = dart2cpp_type_id("double");
     ci.typeName = "double";
     ci.destroy = &_gcDestroy<DoubleBox>;
     ci.gcMark = &DoubleBox::_gcMark_impl;
@@ -213,6 +216,7 @@ inline constexpr DoubleBoxClassInfo DoubleBox::_classInfo = []() constexpr {
 
 inline constexpr BoolBoxClassInfo BoolBox::_classInfo = []() constexpr {
     BoolBoxClassInfo ci{};
+    ci.typeId = dart2cpp_type_id("bool");
     ci.typeName = "bool";
     ci.destroy = &_gcDestroy<BoolBox>;
     ci.gcMark = &BoolBox::_gcMark_impl;
@@ -227,6 +231,7 @@ inline constexpr BoolBoxClassInfo BoolBox::_classInfo = []() constexpr {
 
 inline constexpr StringBoxClassInfo StringBox::_classInfo = []() constexpr {
     StringBoxClassInfo ci{};
+    ci.typeId = dart2cpp_type_id("String");
     ci.typeName = "String";
     ci.destroy = &_gcDestroy<StringBox>;
     ci.gcMark = &StringBox::_gcMark_impl;

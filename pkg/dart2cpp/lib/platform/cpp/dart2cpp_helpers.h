@@ -111,6 +111,7 @@ struct StreamValue : AnyGC {
 // Static member definition
 template<typename T>
 constexpr StreamValueClassInfo<T>::StreamValueClassInfo() {
+    typeId = dart2cpp_type_id("Stream");
     typeName = "Stream";
     destroy = &_gcDestroy<StreamValue<T>>;
     gcMark = &StreamValue<T>::_gcMark_impl;

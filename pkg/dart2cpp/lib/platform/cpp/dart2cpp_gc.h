@@ -445,6 +445,11 @@ struct InheritNode {
 };
 
 struct ClassInfo {
+    /// 全局唯一类型标识。跨模块（wasm MAIN_MODULE/SIDE_MODULE）场景下，
+    /// 同一类型的 ClassInfo 在每个模块中各有一份副本，指针地址不同，
+    /// 因此类型判定必须走 typeId，不能依赖 ClassInfo 指针地址。
+    /// 0 保留为无效值，所有可实例化类型都必须分配非零 typeId。
+    uint64_t typeId = 0;
     /// 类型名用 C 字符串，保证 ClassInfo 为字面量类型，可 constexpr 初始化。
     const char* typeName = nullptr;
     /// extends 父 ClassInfo（Value/布局链）；类型判定与接口派发走 inherits。
@@ -484,6 +489,18 @@ struct ClassInfo {
     AnyGC*(*get_value)(AnyGC*) = nullptr;
 };
 
+/// 编译期计算类型名的 64-bit FNV-1a hash，作为跨模块稳定的 typeId。
+/// 所有运行时 ClassInfo 与 restorer 生成的业务 ClassInfo 都应使用此函数
+/// 或兼容的算法生成 typeId，保证同一类型在不同 wasm 模块中身份一致。
+constexpr uint64_t dart2cpp_type_id(const char* s) {
+    uint64_t h = 14695981039346656037ULL;
+    while (*s) {
+        h ^= static_cast<uint64_t>(static_cast<uint8_t>(*s++));
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 /// ClassInfo::typeName → C 字符串（空则 "<unknown>"）
 inline const char* _ciTypeName(const ClassInfo* ci) {
     return (ci && ci->typeName && ci->typeName[0] != '\0') ? ci->typeName : "<unknown>";
@@ -500,14 +517,21 @@ inline string _ciTypeNameStr(const ClassInfo* ci) {
     return string(_ciTypeName(ci));
 }
 
-/// inherits 条目是否匹配目标身份（自身指针，或适配表 _parent 指向身份）。
+/// inherits 条目是否匹配目标身份。
+/// 优先按 typeId 比较（支持 wasm 动态链接下跨模块同一类型身份识别）；
+/// 若任一方未分配 typeId，退化到指针地址比较（兼容过渡期或纯头内运行时）。
 inline bool _inheritMatches(const ClassInfo* e, const ClassInfo* target) {
-    return e == target || (e && e->_parent == target);
+    if (!e || !target) return false;
+    if (e->typeId != 0 && target->typeId != 0 && e->typeId == target->typeId) return true;
+    return e == target || e->_parent == target;
 }
 
-// _isInstanceOf — 只走 inherits 类型链（含 self / 基类 / 接口适配，父链复用）。
+/// 判断 obj 是否属于 target 类型（含自身 / 基类 / 接口适配，父链复用）。
+/// 跨模块场景下同一类型的 ClassInfo 指针不同，因此走 typeId 比较。
 inline bool _isInstanceOf(AnyGC* obj, const ClassInfo* target) {
     if (!obj || !obj->_classInfo || !target) return false;
+    if (obj->_classInfo->typeId != 0 && target->typeId != 0 &&
+        obj->_classInfo->typeId == target->typeId) return true;
     if (obj->_classInfo == target) return true;
     for (const InheritNode* n = obj->_classInfo->inherits; n; n = n->next) {
         if (_inheritMatches(n->info, target)) return true;
@@ -518,6 +542,8 @@ inline bool _isInstanceOf(AnyGC* obj, const ClassInfo* target) {
 /// 按接口身份取 inherits 中的接口 ClassInfo（已填实现函数指针；先匹配先得）。
 inline const ClassInfo* _ifaceAdapter(const AnyGC* obj, const ClassInfo* ifaceId) {
     if (!obj || !obj->_classInfo || !ifaceId) return nullptr;
+    if (obj->_classInfo->typeId != 0 && ifaceId->typeId != 0 &&
+        obj->_classInfo->typeId == ifaceId->typeId) return obj->_classInfo;
     if (obj->_classInfo == ifaceId) return obj->_classInfo;
     for (const InheritNode* n = obj->_classInfo->inherits; n; n = n->next) {
         if (_inheritMatches(n->info, ifaceId)) return n->info;
