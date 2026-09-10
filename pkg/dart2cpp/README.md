@@ -25,10 +25,25 @@ The pipeline compiles Dart source to Kernel AST, then emits C++ with OOP lowerin
 dart test/run_all_restorer_tests.dart   # Kernel compile → C++ generate → C++ compile
 ./run_all_cpp_tests.sh                  # Compile & run generated C++ programs
 dart test/run_multifile_tests.dart      # Multi-file / multi-package emission (runtime diff vs dart run)
+./test/run_wasm_tests.sh                # Compile & run generated C++ as WebAssembly (em++, node)
 ```
 
 Multi-file test artifacts are built and executed under
 `.dart_tool/dart2cpp_tests/` in this project.
+
+### WebAssembly Target
+
+The same generated C++ runs unchanged as WebAssembly via Emscripten
+(Dart → C++ → wasm):
+
+```bash
+brew install emscripten      # prerequisite (em++ on PATH)
+./test/run_wasm_tests.sh     # em++ → .wasm/.js → node; output diffed against the native baseline
+```
+
+- C++ exceptions use native wasm EH (`-fexceptions`; node ≥ 22 supports it out of the box)
+- GC heap grows on demand (`-sALLOW_MEMORY_GROWTH`)
+- The seven runtime `.cpp` files compile for wasm without modification
 
 ### Convert a Dart File
 
