@@ -489,9 +489,14 @@ struct ClassInfo {
     AnyGC*(*get_value)(AnyGC*) = nullptr;
 };
 
-/// 编译期计算类型名的 64-bit FNV-1a hash，作为跨模块稳定的 typeId。
-/// 所有运行时 ClassInfo 与 restorer 生成的业务 ClassInfo 都应使用此函数
-/// 或兼容的算法生成 typeId，保证同一类型在不同 wasm 模块中身份一致。
+/// 编译期计算 typeId 种子的 64-bit FNV-1a hash。
+/// 种子约定：
+/// - 运行时内置类型：裸类型名（"int"/"Array"/"Promise"…）；
+/// - restorer 生成的业务类型：「库 importUri::原始类名」（改名消歧前的名字），
+///   同名类在不同文件中身份不同，同一 Dart 类型在独立编译的 wasm 模块中
+///   （MAIN/SIDE_MODULE）身份相同；
+/// - 合成类型（Closure）：裸名 "Closure"。
+/// 同一套算法在编译期两侧（各模块）独立计算，结果一致，无需运行时注册。
 constexpr uint64_t dart2cpp_type_id(const char* s) {
     uint64_t h = 14695981039346656037ULL;
     while (*s) {

@@ -276,6 +276,11 @@ class CppEmitter {
   /// Class → 所属发射单元（类定义/方法实现落盘到所属库的 .cpp）
   final Map<Class, _LibEmission> _classOwner = {};
 
+  /// Class → typeId 种子（库 importUri + 跨库改名消歧前的原始类名）。
+  /// 改名前捕获，保证同一 Dart 类型在独立编译的 wasm 模块（MAIN/SIDE_MODULE）
+  /// 中生成相同 typeId —— 改名前缀依赖当次编译的库集合，跨模块不稳定。
+  final Map<Class, String> _typeIdSeeds = {};
+
   /// 语句级上下文发射表达式（ExpressionStatement/Return/VariableDeclaration 初始化器）。
   /// 当表达式是 Let 时激活提升：let 变量声明前置到语句之前，消除 IIFE。
   /// 提升后声明与主体保持原求值顺序（声明先执行），表达式中可能出现的
@@ -479,6 +484,7 @@ class CppEmitter {
     _libEmissions.clear();
     _emissionByLib.clear();
     _classOwner.clear();
+    _typeIdSeeds.clear();
     _cleanedNames.clear();
 
     final userLibs = component.libraries.where(_isUserLibrary).toList();
@@ -489,6 +495,14 @@ class CppEmitter {
       final emission = _LibEmission(lib, _computeFileBase(lib, takenBases));
       _libEmissions.add(emission);
       _emissionByLib[lib] = emission;
+    }
+
+    // ── typeId 种子：库 URI + 原始类名（必须在改名消歧改写 cls.name 之前） ──
+    for (final lib in userLibs) {
+      final libUri = lib.importUri.toString();
+      for (final cls in lib.classes) {
+        _typeIdSeeds[cls] = '$libUri::${cls.name}';
+      }
     }
 
     // ── 跨库同名符号改名消歧（必须在收集之前，保证全部索引 key 一致） ──
@@ -671,6 +685,18 @@ class CppEmitter {
       candidate = '${base}_$i';
     }
     return candidate;
+  }
+
+  /// 类的 typeId 种子字面量（库 URI + 原始类名，转义后嵌入 C 字符串）
+  String _typeIdSeedLiteral(Class cls) => _cEscaped(_typeIdSeeds[cls]!);
+
+  /// 接口名 → 接口自身 ClassInfo 的 typeId 种子字面量。
+  /// 适配表的 typeId 必须与接口自身 _classInfo 的 typeId 一致，
+  /// _inheritMatches 才能跨模块按 typeId 匹配到适配表。
+  String _ifaceTypeIdSeedLiteral(String ifaceName) {
+    final node = _classNodes[ifaceName];
+    final seed = node != null ? _typeIdSeeds[node] : null;
+    return _cEscaped(seed ?? ifaceName);
   }
 
   /// 在原始名前插入库前缀（保留私有名的前导下划线）：
@@ -2101,7 +2127,8 @@ class CppEmitter {
       final adapterInline = hasTemplate ? '' : 'inline ';
       _structBuf.writeln('$adapterInline$ifaceCiType make_$adapterName$tplArgs() {');
       _structBuf.writeln('    $ifaceCiType ci{};');
-      _structBuf.writeln('    ci.typeId = dart2cpp_type_id("$ifaceName");');
+      _structBuf.writeln(
+          '    ci.typeId = dart2cpp_type_id("${_ifaceTypeIdSeedLiteral(ifaceName)}");');
       _structBuf.writeln('    ci.typeName = "$ifaceName";');
       _structBuf.writeln('    ci._parent = &$ifaceRef;');
       for (final entry in ifaceEntriesForAdapter) {
@@ -2241,7 +2268,8 @@ class CppEmitter {
     } else {
       _structBuf.writeln('    $classInfoName$tplArgs ci{};');
     }
-    _structBuf.writeln('    ci.typeId = dart2cpp_type_id("$className");');
+    _structBuf.writeln(
+        '    ci.typeId = dart2cpp_type_id("${_typeIdSeedLiteral(cls)}");');
     _structBuf.writeln('    ci.typeName = "$className";');
     _structBuf.writeln('    ci.destroy = &_gcDestroy<$structName$tplArgs>;');
     for (final entry in vtableEntries) {
@@ -3820,6 +3848,8 @@ class CppEmitter {
       _structBuf.writeln(
           'constexpr ${enumName}ClassInfo make_${enumName}ClassInfo() {');
       _structBuf.writeln('    ${enumName}ClassInfo ci{};');
+      _structBuf.writeln(
+          '    ci.typeId = dart2cpp_type_id("${_typeIdSeedLiteral(cls)}");');
       _structBuf.writeln('    ci.typeName = "$enumName";');
       _structBuf.writeln('    ci.destroy = &_gcDestroy<$enumName>;');
       _structBuf.writeln('    return ci;');
@@ -4076,6 +4106,8 @@ class CppEmitter {
     _structBuf.writeln(
         'constexpr ${structName}ClassInfo$tplArgs make_${structName}ClassInfo() {');
     _structBuf.writeln('    ${structName}ClassInfo$tplArgs ci{};');
+    _structBuf.writeln(
+        '    ci.typeId = dart2cpp_type_id("${_typeIdSeedLiteral(cls)}");');
     _structBuf.writeln('    ci.typeName = "$structName";');
     _structBuf.writeln('    ci.destroy = &_gcDestroy<$structName$tplArgs>;');
     _structBuf.writeln('    return ci;');
@@ -4939,6 +4971,7 @@ class CppEmitter {
     _structBuf.writeln(
         'constexpr TearOff_${closureId}ClassInfo make_TearOff_${closureId}ClassInfo() {');
     _structBuf.writeln('    TearOff_${closureId}ClassInfo ci{};');
+    _structBuf.writeln('    ci.typeId = dart2cpp_type_id("Closure");');
     _structBuf.writeln('    ci.typeName = "Closure";');
     _structBuf.writeln('    ci.destroy = &_gcDestroy<TearOff_$closureId>;');
     _structBuf.writeln('    ci.gcMark = &TearOff_$closureId::_gcMark_impl;');
@@ -4951,13 +4984,18 @@ class CppEmitter {
   }
 
   String _cppStringLiteral(String value) {
-    final escaped = value
+    final escaped = _cEscaped(value);
+    return 'string("$escaped")';
+  }
+
+  /// C 字符串字面量转义（typeId 种子嵌入 dart2cpp_type_id("...") 用）
+  String _cEscaped(String value) {
+    return value
         .replaceAll('\\', '\\\\')
         .replaceAll('"', '\\"')
         .replaceAll('\n', '\\n')
         .replaceAll('\r', '\\r')
         .replaceAll('\t', '\\t');
-    return 'string("$escaped")';
   }
 
   String _emitCppVariableGet(VariableGet expr) {
@@ -9597,6 +9635,7 @@ class CppEmitter {
     _structBuf.writeln(
         'constexpr ${closureName}ClassInfo$templateArgs make_${closureName}ClassInfo() {');
     _structBuf.writeln('    ${closureName}ClassInfo$templateArgs ci{};');
+    _structBuf.writeln('    ci.typeId = dart2cpp_type_id("Closure");');
     _structBuf.writeln('    ci.typeName = "Closure";');
     _structBuf.writeln('    ci.destroy = &_gcDestroy<$closureName$templateArgs>;');
     _structBuf.writeln('    ci.gcMark = &$closureName$templateArgs::_gcMark_impl;');
@@ -12485,6 +12524,7 @@ class CppEmitter {
       _structBuf.writeln(
           'constexpr ${closureName}ClassInfo make_${closureName}ClassInfo() {');
       _structBuf.writeln('    ${closureName}ClassInfo ci{};');
+      _structBuf.writeln('    ci.typeId = dart2cpp_type_id("Closure");');
       _structBuf.writeln('    ci.typeName = "Closure";');
       _structBuf.writeln('    ci.destroy = &_gcDestroy<$closureName>;');
       _structBuf.writeln('    ci.gcMark = &$closureName::_gcMark_impl;');
