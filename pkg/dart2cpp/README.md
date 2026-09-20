@@ -25,7 +25,7 @@ The pipeline compiles Dart source to Kernel AST, then emits C++ with OOP lowerin
 dart test/run_all_restorer_tests.dart   # Kernel compile → C++ generate → C++ compile
 ./run_all_cpp_tests.sh                  # Compile & run generated C++ programs
 dart test/run_multifile_tests.dart      # Multi-file / multi-package emission (runtime diff vs dart run)
-./test/run_wasm_tests.sh                # Compile & run generated C++ as WebAssembly (em++, node)
+./test/run_wasm_tests.sh                # Compile & run generated C++ as WebAssembly (em++ → wasm3)
 ```
 
 Multi-file test artifacts are built and executed under
@@ -33,17 +33,26 @@ Multi-file test artifacts are built and executed under
 
 ### WebAssembly Target
 
-The same generated C++ runs unchanged as WebAssembly via Emscripten
-(Dart → C++ → wasm):
+The same generated C++ runs unchanged as WebAssembly, executed by an
+embedded [wasm3](https://github.com/wasm3/wasm3) host — no node/JS glue
+involved (Dart → C++ → wasm → wasm3):
 
 ```bash
 brew install emscripten      # prerequisite (em++ on PATH)
-./test/run_wasm_tests.sh     # em++ → .wasm/.js → node; output diffed against the native baseline
+./test/run_wasm_tests.sh     # em++ → standalone .wasm → wasm3 host; output diffed against the native baseline
 ```
 
-- C++ exceptions use native wasm EH (`-fexceptions`; node ≥ 22 supports it out of the box)
-- GC heap grows on demand (`-sALLOW_MEMORY_GROWTH`)
+- The wasm3 interpreter is vendored under `third_party/wasm3/` and built on
+  demand; the host (`tool/wasm3_host.c`) provides the WASI shim
+- C++ exceptions use the final wasm EH encoding (`-fwasm-exceptions
+  -sWASM_LEGACY_EXCEPTIONS=0` = tags + try_table; requires a wasm3 build with
+  EH support, i.e. master ≥ 2026-08 — brew 0.9.0 does not include it)
+- Standalone WASI output (`-sSTANDALONE_WASM=1`), GC heap grows on demand
+  (`-sALLOW_MEMORY_GROWTH`)
 - The seven runtime `.cpp` files compile for wasm without modification
+- Known upstream issue: wasm3's EH unwinding mishandles a throw raised inside
+  nested async event-loop frames (`restorer_edge_test`); the same wasm runs
+  correctly under node/V8
 
 ### Convert a Dart File
 
