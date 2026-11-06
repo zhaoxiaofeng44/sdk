@@ -48,10 +48,9 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
 
   final caseDir = '${pkgRoot}/${c.dir}';
   final entryPath = '$caseDir/${c.entry}';
-  final artifactDir =
-      Directory('$pkgRoot/.dart_tool/dart2cpp_tests/multifile/${c.name}');
-  if (artifactDir.existsSync()) artifactDir.deleteSync(recursive: true);
-  artifactDir.createSync(recursive: true);
+  final artifactRoot = Directory('$pkgRoot/.dart_tool/dart2cpp_tests/multifile')
+    ..createSync(recursive: true);
+  final artifactDir = artifactRoot.createTempSync('${c.name}_');
   final dillPath = '${artifactDir.path}/${c.name}.dill';
   final outDir = '${artifactDir.path}/out';
   print('  📁 测试产物: ${artifactDir.path}');
@@ -148,10 +147,9 @@ Future<bool> _runCliModeSwitch(String pkgRoot, String dartExe) async {
   print('\n${'─' * 60}');
   print('📦 CLI 用例: multi-file → --single');
 
-  final artifactDir =
-      Directory('$pkgRoot/.dart_tool/dart2cpp_tests/cli_mode_switch');
-  if (artifactDir.existsSync()) artifactDir.deleteSync(recursive: true);
-  artifactDir.createSync(recursive: true);
+  final artifactRoot = Directory('$pkgRoot/.dart_tool/dart2cpp_tests')
+    ..createSync(recursive: true);
+  final artifactDir = artifactRoot.createTempSync('cli_mode_switch_');
   final outDir = Directory('${artifactDir.path}/out')..createSync();
   final source = '$pkgRoot/test/multifile/basic/entry.dart';
   final tool = '$pkgRoot/tool/convert_dual.dart';
@@ -187,6 +185,205 @@ Future<bool> _runCliModeSwitch(String pkgRoot, String dartExe) async {
   return true;
 }
 
+Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
+  print('\n增量构建回归');
+  final root = Directory('$pkgRoot/.dart_tool/dart2cpp_tests')
+    ..createSync(recursive: true);
+  final artifacts = root.createTempSync("incremental build's ");
+  print('  测试产物: ${artifacts.path}');
+
+  void check(bool condition, String message) {
+    if (!condition) throw StateError(message);
+  }
+
+  Map<String, DateTime> mtimes(Iterable<String> paths) => {
+        for (final path in paths)
+          if (File(path).existsSync()) path: File(path).lastModifiedSync(),
+      };
+
+  try {
+    final runtime = Directory("${artifacts.path}/runtime's copy")..createSync();
+    final originalRuntime = Directory('$pkgRoot/lib/platform/cpp');
+    for (final file
+        in originalRuntime.listSync(recursive: true).whereType<File>()) {
+      final target = File(
+          '${runtime.path}/${file.path.substring(originalRuntime.path.length + 1)}');
+      target.parent.createSync(recursive: true);
+      file.copySync(target.path);
+    }
+    final compilerLookup =
+        await Process.run('bash', ['-c', 'command -v clang++']);
+    check(compilerLookup.exitCode == 0, '找不到 clang++');
+    final compilerPath = (compilerLookup.stdout as String).trim();
+    final compilerDir = Directory("${artifacts.path}/tool chain's")
+      ..createSync();
+    var cxx = '${compilerDir.path}/clang++';
+    Link(cxx).createSync(compilerPath);
+
+    final source = '$pkgRoot/test/multifile/basic/entry.dart';
+    final dartRun = await Process.run(dartExe, [source]);
+    check(dartRun.exitCode == 0, 'Dart 输出失败: ${dartRun.stderr}');
+    final expected = _normalize(dartRun.stdout as String).join('\n');
+    final dill = '${artifacts.path}/basic.dill';
+    final kernel =
+        await Process.run(dartExe, ['compile', 'kernel', source, '-o', dill]);
+    check(kernel.exitCode == 0, 'Kernel 编译失败: ${kernel.stderr}');
+    final out = Directory("${artifacts.path}/output's files")..createSync();
+    CppEmissionResult generate() =>
+        emitCppFilesFromComponent(loadComponentFromBinary(dill), out.path,
+            runtimeIncludeDir: runtime.path, programName: 'incremental');
+    final emitted = generate();
+    final script = emitted.buildScriptPath!;
+    final binary = '${out.path}/incremental';
+    final cache = Directory('${out.path}/.dart2cpp');
+    final users = emitted.cppPaths
+        .map((p) => './${File(p).uri.pathSegments.last}')
+        .toSet();
+    final runtimes = runtime
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.cpp'))
+        .map((f) => f.path)
+        .toSet();
+    final all = {...runtimes, ...users};
+    String objectFor(String source) =>
+        '${cache.path}/${source.startsWith('./') ? 'user' : 'runtime'}.${source.split('/').last}.o';
+    Map<String, DateTime> objectTimes() => mtimes(cache.existsSync()
+        ? cache
+            .listSync()
+            .whereType<File>()
+            .map((f) => f.path)
+            .where((p) => p.endsWith('.o'))
+        : <String>[]);
+
+    Future<void> build(String label, Set<String> compiled,
+        {bool link = true,
+        bool compileFailure = false,
+        bool linkFailure = false}) async {
+      final before = objectTimes();
+      final binaryBefore = mtimes([binary]);
+      final timer = Stopwatch()..start();
+      final result = await Process.run('bash', [script],
+          workingDirectory: out.path, environment: {'CXX': cxx});
+      timer.stop();
+      check(result.exitCode != -9 && result.exitCode != 137,
+          '$label 被 SIGKILL 中止，不继续测试');
+      final output = result.stdout as String;
+      final failures = compileFailure || linkFailure;
+      check(failures ? result.exitCode != 0 : result.exitCode == 0,
+          '$label exit=${result.exitCode}\n$output\n${result.stderr}');
+      final actual = output
+          .split('\n')
+          .where((line) => line.startsWith('Compiling '))
+          .map((line) => line.substring('Compiling '.length))
+          .toList();
+      check(
+          actual.length == compiled.length &&
+              actual.toSet().containsAll(compiled),
+          '$label 编译对象不符: $actual，期望 $compiled');
+      check(
+          output.split('\n').where((l) => l.startsWith('Linking ')).length ==
+              (link ? 1 : 0),
+          '$label 链接次数不符: $output');
+      // 对象/二进制只经 Compiling/Linking 分支落盘，行计数即完整信号；
+      // mtime 秒级精度无法区分同秒内的先后两次写入，不做等值断言。
+      final after = objectTimes();
+      check(before.keys.every(after.containsKey), '$label 删除了旧对象');
+      if (compileFailure) {
+        check(
+            mtimes([binary])[binary] == binaryBefore[binary], '$label 改写了旧二进制');
+      } else if (!linkFailure) {
+        check(File(binary).existsSync(), '$label 未生成二进制');
+        // 文件系统 mtime 只有秒级精度：重链是否发生以 Linking 行计数为准，
+        // mtime 仅用于捕捉 link=false 时的意外改写（尽力检查）。
+        if (!link) {
+          check(mtimes([binary])[binary] == binaryBefore[binary],
+              '$label 意外改写了二进制');
+        }
+        final run = await Process.run(binary, [], workingDirectory: out.path);
+        check(
+            run.exitCode == 0 &&
+                _normalize(run.stdout as String).join('\n') == expected,
+            '$label 与 Dart 输出不一致: ${run.stdout}\n${run.stderr}');
+      }
+      if (linkFailure) {
+        check(
+            !File('${cache.path}/link.stamp').existsSync(), '$label 缓存了失败的链接');
+      }
+      print(
+          '  $label: ${timer.elapsedMilliseconds}ms, compile=${actual.length}, link=${link ? 1 : 0}');
+    }
+
+    await build('cold', all);
+    final generated = [emitted.headerPath, ...emitted.cppPaths, script];
+    final unchanged = mtimes(generated);
+    generate();
+    check(unchanged.entries.every((e) => mtimes(generated)[e.key] == e.value),
+        '相同内容重新生成改变了 mtime');
+    await build('regenerate + hot', {}, link: false);
+
+    final userFile = File(emitted.cppPaths.first);
+    final userContent = userFile.readAsStringSync();
+    userFile.writeAsStringSync('$userContent\n// incremental user edit\n');
+    await build('one user cpp', {users.first});
+    File(emitted.headerPath)
+        .writeAsStringSync('\n// shared header edit\n', mode: FileMode.append);
+    await build('shared header (runtime cached)', users);
+    File('${runtime.path}/dart2cpp_lowered.h')
+        .writeAsStringSync('\n// runtime header edit\n', mode: FileMode.append);
+    await build('runtime header', all);
+    final runtimeFile = File(runtimes.first);
+    runtimeFile.writeAsStringSync('\n// runtime source edit\n',
+        mode: FileMode.append);
+    await build('one runtime cpp', {runtimeFile.path});
+
+    final alternate = Directory("${artifacts.path}/alternate compiler's")
+      ..createSync();
+    cxx = '${alternate.path}/clang++';
+    Link(cxx).createSync(compilerPath);
+    await build('compiler change', all);
+    await build('compiler hot', {}, link: false);
+    File(script).writeAsStringSync('\n# script edit\n', mode: FileMode.append);
+    await build('script change', all);
+
+    final extra = File("${runtime.path}/extra runtime's.cpp");
+    extra.writeAsStringSync('int incremental_build_probe() { return 1; }\n');
+    await build('add runtime source', {extra.path});
+    extra.deleteSync();
+    await build('remove runtime source', {});
+    await build('removed source hot', {}, link: false);
+    File(objectFor(users.first)).deleteSync();
+    await build('missing object', {users.first});
+
+    final object = File(objectFor(users.first));
+    final goodBytes = object.readAsBytesSync();
+    userFile.writeAsStringSync('#error incremental build failure\n');
+    await build('compile failure', {users.first},
+        link: false, compileFailure: true);
+    final remainingBytes = object.readAsBytesSync();
+    check(
+        goodBytes.length == remainingBytes.length &&
+            List.generate(
+                    goodBytes.length, (i) => goodBytes[i] == remainingBytes[i])
+                .every((v) => v),
+        '编译失败损坏了成功缓存');
+    userFile.writeAsStringSync(userContent);
+    await build('compile recovery', {users.first});
+
+    extra.writeAsStringSync(
+        'void incremental_missing();\nvoid incremental_probe() { incremental_missing(); }\n');
+    await build('link failure', {extra.path}, linkFailure: true);
+    await build('link failure retry', {}, linkFailure: true);
+    extra.deleteSync();
+    await build('link recovery', {});
+    await build('final hot', {}, link: false);
+    return true;
+  } catch (e, st) {
+    print('  增量构建失败: $e\n$st');
+    return false;
+  }
+}
+
 Future<void> main() async {
   // pkg/dart2cpp 根目录（本脚本位于 test/ 下），规范化路径
   final scriptDir = File(Platform.script.toFilePath()).parent.path;
@@ -204,6 +401,9 @@ Future<void> main() async {
   final cliOk = await _runCliModeSwitch(pkgRoot, dartExe);
   results['cli_mode_switch'] = cliOk;
   if (cliOk) pass++;
+  final incrementalOk = await _runIncrementalBuild(pkgRoot, dartExe);
+  results['incremental_build'] = incrementalOk;
+  if (incrementalOk) pass++;
 
   print('\n${'=' * 60}');
   print('多文件测试汇总: $pass / ${results.length} 通过');

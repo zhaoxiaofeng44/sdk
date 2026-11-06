@@ -1210,11 +1210,39 @@ inline constexpr MapEntryClassInfo<K, V> MapEntry<K, V>::_classInfo{};
 // ── Map<K,V> ──
 // 对齐 Dart _collections.dart Map<K,V>
 
+template<typename K>
+inline size_t _mapKeyHash(const K& key) {
+    if constexpr (std::is_pointer_v<K>) {
+        return static_cast<size_t>(reinterpret_cast<uintptr_t>(key) >> 4);
+    } else if constexpr (std::is_integral_v<K> || std::is_enum_v<K>) {
+        return static_cast<size_t>(static_cast<uint64_t>(key)) * static_cast<size_t>(11400714819323198485ull);
+    } else if constexpr (std::is_same_v<K, string>) {
+        return key.hashValue();
+    } else if constexpr (std::is_floating_point_v<K>) {
+        static_assert(sizeof(K) <= sizeof(size_t), "float key wider than size_t");
+        size_t h = 0;
+        std::memcpy(&h, &key, sizeof(K));
+        return h;
+    } else {
+        // 没有专用哈希的键全部落在同一条探测链上，比较仍走 ==。
+        return 0;
+    }
+}
+
 template<typename K, typename V>
 struct Map : AnyGC {
     Array<K>* _keys;
     Array<V>* _values;
+    /// 开放寻址：槽值是 _keys 下标，-1 为空。随对象 memcpy；仅析构释放。
+    int32_t* _slots = nullptr;
+    int _slotCap = 0;
+    int _hashGen = 0;
+    int _builtGen = -1;
     static const MapClassInfo<K, V> _classInfo;
+
+    ~Map() {
+        if (_slots) ::operator delete(_slots);
+    }
 
     Map()
         : _keys(GC::allocateLocal(new Array<K>())),
@@ -1316,13 +1344,75 @@ struct Map : AnyGC {
     }
 
     // ── ClassInfo dispatch support ──
+    void rebuildIndex() {
+        int n = _keys->_storage.size();
+        int cap = 8;
+        int need = n < 1 ? 8 : n * 2;
+        while (cap < need && cap < 0x40000000) cap <<= 1;
+        if (_slotCap != cap) {
+            if (_slots) ::operator delete(_slots);
+            _slots = static_cast<int32_t*>(::operator new(sizeof(int32_t) * static_cast<size_t>(cap)));
+            _slotCap = cap;
+        }
+        for (int i = 0; i < _slotCap; i++) _slots[i] = -1;
+        for (int i = 0; i < n; i++) placeSlot(i);
+        _builtGen = _hashGen;
+    }
+
+    void placeSlot(int index) {
+        const K& key = _keys->_storage[index];
+        uint32_t mask = static_cast<uint32_t>(_slotCap - 1);
+        uint32_t h = static_cast<uint32_t>(_mapKeyHash(key)) & mask;
+        while (_slots[h] >= 0) {
+            // 批量构造可能写入重复键；保留较小下标，与线性查找的“先出现者优先”一致。
+            if (_keys->_storage[_slots[h]] == key) return;
+            h = (h + 1) & mask;
+        }
+        _slots[h] = index;
+    }
+
+    int find(const K& key) {
+        if (_builtGen != _hashGen) rebuildIndex();
+        if (_slotCap == 0) return -1;
+        uint32_t mask = static_cast<uint32_t>(_slotCap - 1);
+        uint32_t h = static_cast<uint32_t>(_mapKeyHash(key)) & mask;
+        for (int n = 0; n < _slotCap; n++) {
+            int32_t idx = _slots[h];
+            if (idx < 0) return -1;
+            if (_keys->_storage[idx] == key) return idx;
+            h = (h + 1) & mask;
+        }
+        return -1;
+    }
+
+    /// 表已是最新时增量插入；否则只作废，下次 find 整表重建。
+    void appendNew(const K& key, const V& val) {
+        _keys->_storage.push_back(key);
+        _values->_storage.push_back(val);
+        if (_builtGen == _hashGen && _slotCap > 0) {
+            if (_keys->_storage.size() * 2 > _slotCap) {
+                _hashGen++;
+                rebuildIndex();
+            } else {
+                placeSlot(_keys->_storage.size() - 1);
+            }
+        } else {
+            _hashGen++;
+        }
+    }
+
+    void eraseAt(int idx) {
+        array_removeAt(_keys, idx);
+        array_removeAt(_values, idx);
+        _hashGen++;
+    }
+
     void set(K key, V val) {
-        int idx = array_indexOf(_keys, key);
+        int idx = find(key);
         if (idx != -1) {
             _values->_storage[idx] = val;
         } else {
-            _keys->_storage.push_back(key);
-            _values->_storage.push_back(val);
+            appendNew(key, val);
         }
     }
     static AnyGC* _vptr_runtimeType(AnyGC*) {
@@ -1351,24 +1441,15 @@ struct Map : AnyGC {
     static AnyGC* _vptr_index(AnyGC* self, AnyGC* key) {
         auto* map = static_cast<Map*>(self);
         K k = _unboxElem<K>(key);
-        int idx = array_indexOf(map->_keys, k);
+        int idx = map->find(k);
         if (idx == -1) return nullptr;
         return _boxElem<V>(map->_values->_storage[idx]);
     }
     static void _vptr_setIndex(AnyGC* self, AnyGC* key, AnyGC* val) {
-        auto* map = static_cast<Map*>(self);
-        K k = _unboxElem<K>(key);
-        V v = _unboxElem<V>(val);
-        int idx = array_indexOf(map->_keys, k);
-        if (idx != -1) {
-            map->_values->_storage[idx] = v;
-        } else {
-            map->_keys->_storage.push_back(k);
-            map->_values->_storage.push_back(v);
-        }
+        static_cast<Map*>(self)->set(_unboxElem<K>(key), _unboxElem<V>(val));
     }
     static bool _vptr_containsKey(AnyGC* self, AnyGC* key) {
-        return array_indexOf(static_cast<Map*>(self)->_keys, _unboxElem<K>(key)) != -1;
+        return static_cast<Map*>(self)->find(_unboxElem<K>(key)) != -1;
     }
     // Map-specific getters
     static bool _vptr_isEmpty(AnyGC* self) {
@@ -1404,10 +1485,11 @@ struct Map : AnyGC {
     static AnyGC* _vptr_remove(AnyGC* self, AnyGC* key) {
         auto* map = static_cast<Map*>(self);
         K k = _unboxElem<K>(key);
-        int idx = array_indexOf(map->_keys, k);
+        int idx = map->find(k);
         if (idx == -1) return _boxElem<V>(V());
-        array_removeAt(map->_keys, idx);
-        return _boxElem<V>(array_removeAt(map->_values, idx));
+        V removed = map->_values->_storage[idx];
+        map->eraseAt(idx);
+        return _boxElem<V>(removed);
     }
     static bool _vptr_containsValue(AnyGC* self, AnyGC* val) {
         if constexpr (_isEqualityComparable<V>::value) {
@@ -1425,21 +1507,21 @@ struct Map : AnyGC {
         auto* map = static_cast<Map*>(self);
         map->_keys->_storage.clear();
         map->_values->_storage.clear();
+        map->_hashGen++;
     }
     static AnyGC* _vptr_putIfAbsent(AnyGC* self, AnyGC* key, AnyGC* ifAbsent) {
         auto* map = static_cast<Map*>(self);
         K k = _unboxElem<K>(key);
-        int idx = array_indexOf(map->_keys, k);
+        int idx = map->find(k);
         if (idx != -1) return _boxElem<V>(map->_values->_storage[idx]);
         AnyGC* boxed = static_cast<TypeFunction0<V>*>(ifAbsent)->fnPtr(ifAbsent);
-        map->_keys->_storage.push_back(k);
-        map->_values->_storage.push_back(_unboxElem<V>(boxed));
+        map->appendNew(k, _unboxElem<V>(boxed));
         return boxed;
     }
     static AnyGC* _vptr_update(AnyGC* self, AnyGC* key, AnyGC* updateFn, AnyGC* ifAbsent) {
         auto* map = static_cast<Map*>(self);
         K k = _unboxElem<K>(key);
-        int idx = array_indexOf(map->_keys, k);
+        int idx = map->find(k);
         if (idx != -1) {
             AnyGC* boxed = static_cast<TypeFunction1<V, V>*>(updateFn)->fnPtr(updateFn, _boxElem<V>(map->_values->_storage[idx]));
             map->_values->_storage[idx] = _unboxElem<V>(boxed);
@@ -1447,8 +1529,7 @@ struct Map : AnyGC {
         }
         if (ifAbsent) {
             AnyGC* boxed = static_cast<TypeFunction0<V>*>(ifAbsent)->fnPtr(ifAbsent);
-            map->_keys->_storage.push_back(k);
-            map->_values->_storage.push_back(_unboxElem<V>(boxed));
+            map->appendNew(k, _unboxElem<V>(boxed));
             return boxed;
         }
         throw DartArgumentError("Key not found");
@@ -1467,15 +1548,7 @@ struct Map : AnyGC {
         map->_keys->_storage.reserve(map->_keys->_storage.size() + o->_keys->_storage.size());
         map->_values->_storage.reserve(map->_values->_storage.size() + o->_values->_storage.size());
         for (int i = 0; i < o->_keys->_storage.size(); i++) {
-            K k = o->_keys->_storage[i];
-            V v = o->_values->_storage[i];
-            int idx = array_indexOf(map->_keys, k);
-            if (idx != -1) {
-                map->_values->_storage[idx] = v;
-            } else {
-                map->_keys->_storage.push_back(k);
-                map->_values->_storage.push_back(v);
-            }
+            map->set(o->_keys->_storage[i], o->_values->_storage[i]);
         }
     }
     static void _vptr_addEntries(AnyGC* self, AnyGC* newEntries) {
@@ -1488,13 +1561,7 @@ struct Map : AnyGC {
         for (int i = 0; i < n; i++) {
             auto* e = entries->_data->_storage[i];
             if (!e) continue;
-            int idx = array_indexOf(map->_keys, e->key);
-            if (idx != -1) {
-                map->_values->_storage[idx] = e->value;
-            } else {
-                map->_keys->_storage.push_back(e->key);
-                map->_values->_storage.push_back(e->value);
-            }
+            map->set(e->key, e->value);
         }
     }
     static void _vptr_removeWhere(AnyGC* self, AnyGC* test) {
@@ -1504,6 +1571,7 @@ struct Map : AnyGC {
             if (dynAs<bool>(tf->fnPtr(tf, _boxElem<K>(map->_keys->_storage[i]), _boxElem<V>(map->_values->_storage[i])))) {
                 array_removeAt(map->_keys, i);
                 array_removeAt(map->_values, i);
+                map->_hashGen++;
             }
         }
     }
@@ -1606,6 +1674,79 @@ template<typename T>
 struct Set : AnyGC {
     static const SetClassInfo<T> _classInfo;
     Array<T>* _data;
+    /// 开放寻址：槽值是 _data 下标，-1 为空。随对象 memcpy；仅析构释放。
+    int32_t* _slots = nullptr;
+    int _slotCap = 0;
+    int _hashGen = 0;
+    int _builtGen = -1;
+
+    ~Set() {
+        if (_slots) ::operator delete(_slots);
+    }
+
+    void rebuildIndex() {
+        int n = _data->_storage.size();
+        int cap = 8;
+        int need = n < 1 ? 8 : n * 2;
+        while (cap < need && cap < 0x40000000) cap <<= 1;
+        if (_slotCap != cap) {
+            if (_slots) ::operator delete(_slots);
+            _slots = static_cast<int32_t*>(::operator new(sizeof(int32_t) * static_cast<size_t>(cap)));
+            _slotCap = cap;
+        }
+        for (int i = 0; i < _slotCap; i++) _slots[i] = -1;
+        for (int i = 0; i < n; i++) placeSlot(i);
+        _builtGen = _hashGen;
+    }
+
+    void placeSlot(int index) {
+        const T& value = _data->_storage[index];
+        uint32_t mask = static_cast<uint32_t>(_slotCap - 1);
+        uint32_t h = static_cast<uint32_t>(_mapKeyHash(value)) & mask;
+        while (_slots[h] >= 0) {
+            if (_data->_storage[_slots[h]] == value) return;
+            h = (h + 1) & mask;
+        }
+        _slots[h] = index;
+    }
+
+    int find(const T& value) {
+        if (_builtGen != _hashGen) rebuildIndex();
+        if (_slotCap == 0) return -1;
+        uint32_t mask = static_cast<uint32_t>(_slotCap - 1);
+        uint32_t h = static_cast<uint32_t>(_mapKeyHash(value)) & mask;
+        for (int n = 0; n < _slotCap; n++) {
+            int32_t idx = _slots[h];
+            if (idx < 0) return -1;
+            if (_data->_storage[idx] == value) return idx;
+            h = (h + 1) & mask;
+        }
+        return -1;
+    }
+
+    bool addElem(const T& value) {
+        if (find(value) >= 0) return false;
+        _data->_storage.push_back(value);
+        if (_builtGen == _hashGen && _slotCap > 0) {
+            if (_data->_storage.size() * 2 > _slotCap) {
+                _hashGen++;
+                rebuildIndex();
+            } else {
+                placeSlot(_data->_storage.size() - 1);
+            }
+        } else {
+            _hashGen++;
+        }
+        return true;
+    }
+
+    bool eraseElem(const T& value) {
+        int idx = find(value);
+        if (idx < 0) return false;
+        array_removeAt(_data, idx);
+        _hashGen++;
+        return true;
+    }
 
     Set() : _data(GC::allocateLocal(new Array<T>())) { AnyGC::_classInfo = &_classInfo; }
 
@@ -1613,9 +1754,7 @@ struct Set : AnyGC {
         : _data(GC::allocateLocal(new Array<T>())) {
         AnyGC::_classInfo = &_classInfo;
         _data->_storage.reserve(static_cast<int>(init.size()));
-        for (const auto& e : init) {
-            if (!array_contains(_data, e)) _data->_storage.push_back(e);
-        }
+        for (const auto& e : init) addElem(e);
     }
 
     static Set* of(std::initializer_list<T> elements) {
@@ -1632,8 +1771,7 @@ struct Set : AnyGC {
         if (source) {
             result->_data->_storage.reserve(source->_data->_storage.size());
             for (int i = 0; i < source->_data->_storage.size(); i++) {
-                auto& elem = source->_data->_storage[i];
-                if (!array_contains(result->_data, elem)) result->_data->_storage.push_back(elem);
+                result->addElem(source->_data->_storage[i]);
             }
         }
         return result;
@@ -1676,7 +1814,7 @@ struct Set : AnyGC {
     }
     static bool _vptr_contains(AnyGC* self, AnyGC* element) {
         if constexpr (_isEqualityComparable<T>::value) {
-            return array_contains(static_cast<Set*>(self)->_data, _unboxElem<T>(element));
+            return static_cast<Set*>(self)->find(_unboxElem<T>(element)) >= 0;
         } else {
             return false;
         }
@@ -1709,11 +1847,7 @@ struct Set : AnyGC {
     // Set-specific methods
     static bool _vptr_add(AnyGC* self, AnyGC* element) {
         if constexpr (_isEqualityComparable<T>::value) {
-            auto* set = static_cast<Set*>(self);
-            T elem = _unboxElem<T>(element);
-            if (array_contains(set->_data, elem)) return false;
-            set->_data->_storage.push_back(elem);
-            return true;
+            return static_cast<Set*>(self)->addElem(_unboxElem<T>(element));
         } else {
             return false;
         }
@@ -1725,18 +1859,14 @@ struct Set : AnyGC {
             if (!o) return;
             set->_data->_storage.reserve(set->_data->_storage.size() + o->_data->_storage.size());
             for (int i = 0; i < o->_data->_storage.size(); i++) {
-                auto& elem = o->_data->_storage[i];
-                if (!array_contains(set->_data, elem)) set->_data->_storage.push_back(elem);
+                T elem = o->_data->_storage[i];
+                set->addElem(elem);
             }
         }
     }
     static bool _vptr_remove(AnyGC* self, AnyGC* element) {
         if constexpr (_isEqualityComparable<T>::value) {
-            auto* set = static_cast<Set*>(self);
-            int idx = array_indexOf(set->_data, _unboxElem<T>(element));
-            if (idx == -1) return false;
-            array_removeAt(set->_data, idx);
-            return true;
+            return static_cast<Set*>(self)->eraseElem(_unboxElem<T>(element));
         } else {
             return false;
         }
@@ -1747,7 +1877,7 @@ struct Set : AnyGC {
             auto* o = static_cast<List<T>*>(other);
             if (!o) return false;
             for (const T& elem : o->_data->_storage) {
-                if (!array_contains(set->_data, elem)) return false;
+                if (set->find(elem) < 0) return false;
             }
             return true;
         } else {
@@ -1758,24 +1888,32 @@ struct Set : AnyGC {
         auto* set = static_cast<Set*>(self);
         auto* tf = static_cast<TypeFunction1<bool, T>*>(test);
         for (int i = set->_data->_storage.size() - 1; i >= 0; i--) {
-            if (_predApply(tf, set->_data->_storage[i])) array_removeAt(set->_data, i);
+            if (_predApply(tf, set->_data->_storage[i])) {
+                array_removeAt(set->_data, i);
+                set->_hashGen++;
+            }
         }
     }
     static void _vptr_retainWhere(AnyGC* self, AnyGC* test) {
         auto* set = static_cast<Set*>(self);
         auto* tf = static_cast<TypeFunction1<bool, T>*>(test);
         for (int i = set->_data->_storage.size() - 1; i >= 0; i--) {
-            if (!_predApply(tf, set->_data->_storage[i])) array_removeAt(set->_data, i);
+            if (!_predApply(tf, set->_data->_storage[i])) {
+                array_removeAt(set->_data, i);
+                set->_hashGen++;
+            }
         }
     }
     static void _vptr_clear(AnyGC* self) {
-        static_cast<Set*>(self)->_data->_storage.clear();
+        auto* set = static_cast<Set*>(self);
+        set->_data->_storage.clear();
+        set->_hashGen++;
     }
     static AnyGC* _vptr_lookup(AnyGC* self, AnyGC* element) {
         if constexpr (_isEqualityComparable<T>::value) {
             auto* set = static_cast<Set*>(self);
-            int idx = array_indexOf(set->_data, _unboxElem<T>(element));
-            if (idx == -1) return nullptr;
+            int idx = set->find(_unboxElem<T>(element));
+            if (idx < 0) return nullptr;
             return _boxElem<T>(set->_data->_storage[idx]);
         } else {
             return nullptr;
@@ -1879,12 +2017,11 @@ struct Set : AnyGC {
             int total = set->_data->_storage.size() + (o ? o->_data->_storage.size() : 0);
             result->_data->_storage.reserve(total);
             for (int i = 0; i < set->_data->_storage.size(); i++) {
-                result->_data->_storage.push_back(set->_data->_storage[i]);
+                result->addElem(set->_data->_storage[i]);
             }
             if (o) {
                 for (int i = 0; i < o->_data->_storage.size(); i++) {
-                    auto& elem = o->_data->_storage[i];
-                    if (!array_contains(result->_data, elem)) result->_data->_storage.push_back(elem);
+                    result->addElem(o->_data->_storage[i]);
                 }
             }
             return static_cast<AnyGC*>(GC::allocateLocal(result));
@@ -1900,7 +2037,7 @@ struct Set : AnyGC {
             if (!o) return static_cast<AnyGC*>(GC::allocateLocal(result));
             result->_data->_storage.reserve(set->_data->_storage.size());
             for (int i = 0; i < set->_data->_storage.size(); i++) {
-                if (array_contains(o->_data, set->_data->_storage[i])) {
+                if (o->find(set->_data->_storage[i]) >= 0) {
                     result->_data->_storage.push_back(set->_data->_storage[i]);
                 }
             }
@@ -1916,7 +2053,7 @@ struct Set : AnyGC {
             auto* o = static_cast<Set*>(other);
             result->_data->_storage.reserve(set->_data->_storage.size());
             for (int i = 0; i < set->_data->_storage.size(); i++) {
-                if (!o || !array_contains(o->_data, set->_data->_storage[i])) {
+                if (!o || o->find(set->_data->_storage[i]) < 0) {
                     result->_data->_storage.push_back(set->_data->_storage[i]);
                 }
             }
@@ -2219,13 +2356,86 @@ AnyGC* List<T>::_vptr_toSet(AnyGC* self) {
         auto* result = new Set<T>();
         result->_data->_storage.reserve(list->_data->_storage.size());
         for (int i = 0; i < list->_data->_storage.size(); i++) {
-            auto& elem = list->_data->_storage[i];
-            if (!array_contains(result->_data, elem)) result->_data->_storage.push_back(elem);
+            result->addElem(list->_data->_storage[i]);
         }
         return static_cast<AnyGC*>(GC::allocateLocal(result));
     } else {
         return static_cast<AnyGC*>(Set<T>::empty());
     }
+}
+
+// 具体 List/Map 的下标读写。静态类型已知时生成代码走这里，避免 ClassInfo 间接调用和装箱。
+
+template<typename I>
+inline int64_t _collectionIndex(I&& index) {
+    using D = std::decay_t<I>;
+    if constexpr (std::is_pointer_v<D> &&
+                  (std::is_same_v<D, AnyGC*> ||
+                   std::is_base_of_v<AnyGC, std::remove_pointer_t<D>>)) {
+        return dynAs<int64_t>(static_cast<AnyGC*>(index));
+    } else {
+        return static_cast<int64_t>(index);
+    }
+}
+
+template<typename T, typename V>
+inline T _collectionStore(V&& value) {
+    using D = std::decay_t<V>;
+    if constexpr (std::is_same_v<D, T>) {
+        return std::forward<V>(value);
+    } else if constexpr (std::is_pointer_v<D> &&
+                         (std::is_same_v<D, AnyGC*> ||
+                          std::is_base_of_v<AnyGC, std::remove_pointer_t<D>>)) {
+        return _unboxElem<T>(static_cast<AnyGC*>(value));
+    } else if constexpr (std::is_pointer_v<T>) {
+        return static_cast<T>(_box(value));
+    } else {
+        return T(std::forward<V>(value));
+    }
+}
+
+template<typename T, typename I>
+inline T list_at(List<T>* xs, I&& index) {
+    return (*xs->_data)[_collectionIndex(std::forward<I>(index))];
+}
+
+template<typename T, typename I, typename V>
+inline void list_put(List<T>* xs, I&& index, V&& value) {
+    // 写入值可能装箱并触发 GC，钉住 xs，避免参数槽里的指针被拷走。
+    GC::RootPin pin(xs);
+    int64_t i = _collectionIndex(std::forward<I>(index));
+    T stored = _collectionStore<T>(std::forward<V>(value));
+    (*xs->_data)[i] = std::move(stored);
+}
+
+template<typename K, typename V, typename Key>
+inline V map_at(Map<K, V>* m, Key&& key) {
+    GC::RootPin pin(m);
+    int idx = m->find(_collectionStore<K>(std::forward<Key>(key)));
+    if (idx < 0) {
+        if constexpr (std::is_pointer_v<V>) return nullptr;
+        else return V{};
+    }
+    return m->_values->_storage[idx];
+}
+
+/// map[key] == null：缺键为真；指针值再看是不是空指针。0 / "" 不算 null。
+template<typename K, typename V, typename Key>
+inline bool map_at_is_null(Map<K, V>* m, Key&& key) {
+    if (!m) return true;
+    GC::RootPin pin(m);
+    int idx = m->find(_collectionStore<K>(std::forward<Key>(key)));
+    if (idx < 0) return true;
+    if constexpr (std::is_pointer_v<V>) return m->_values->_storage[idx] == nullptr;
+    else return false;
+}
+
+template<typename K, typename V, typename Key, typename Val>
+inline void map_put(Map<K, V>* m, Key&& key, Val&& val) {
+    GC::RootPin pin(m);
+    K k = _collectionStore<K>(std::forward<Key>(key));
+    V v = _collectionStore<V>(std::forward<Val>(val));
+    m->set(std::move(k), std::move(v));
 }
 
 #endif  // DART2CPP_COLLECTIONS_H

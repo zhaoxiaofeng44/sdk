@@ -87,8 +87,9 @@ int main(int argc, const char* argv[]) {
     if (result) {
         M3ErrorInfo info;
         m3_GetErrorInfo(runtime, &info);
-        fprintf(stderr, "wasm3_host: Call(_start): %s (function: %s)\n",
-                result, info.function ? m3_GetFunctionName(info.function) : "?");
+        fprintf(stderr, "wasm3_host: Call(_start): %s (function: %s)%s%s\n",
+                result, info.function ? m3_GetFunctionName(info.function) : "?",
+                info.message ? "; " : "", info.message ? info.message : "");
 #ifdef d_m3RecordBacktraces
         for (IM3BacktraceFrame f = runtime->backtrace.frames; f; f = f->next) {
             fprintf(stderr, "  at %s (module offset 0x%x)\n",

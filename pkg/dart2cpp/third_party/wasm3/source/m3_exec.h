@@ -1710,9 +1710,11 @@ d_m3Op(TryTable)
     // the body can have grown linear memory out from under us
     _mem = memory->mallocated;
 
-    // control is leaving this frame for good, so this try is done either way
     bool isInnermost = (runtime->tryDepth == depth);
-    runtime->tryDepth = depth - 1;
+    // A popped native frame must not reactivate handlers that a branch already left.
+    if (isInnermost) {
+        runtime->tryDepth = depth - 1;
+    }
 
     if (M3_UNLIKELY(r == m3Err_pendingException) and isInnermost) {
         const M3Exception* exception = runtime->pendingException;

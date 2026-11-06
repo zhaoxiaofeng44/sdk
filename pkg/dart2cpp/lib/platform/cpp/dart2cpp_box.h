@@ -159,9 +159,47 @@ R _vptrRet(T v) {
     }
 }
 
-// _box overload for DartException — converts to StringBox
+// 内置异常的值快照：只保存 kind/message，不持有抛出时的异常存储。
+struct DartExceptionBoxClassInfo : ClassInfo {};
+struct DartExceptionBox : AnyGC {
+    DartException value;
+    static const DartExceptionBoxClassInfo _classInfo;
+
+    // value 含非平凡 string/异常基类，沿用不可移动分配，禁止 GC memcpy。
+    static void* operator new(size_t n) { return GC::allocImmovable(n); }
+    static void operator delete(void* p) noexcept {
+        if (p) GC::freeObject(static_cast<AnyGC*>(p));
+    }
+    explicit DartExceptionBox(const DartException& v) : value(v.message, v.kind) {
+        AnyGC::_classInfo = &DartExceptionBox::_classInfo;
+    }
+    static AnyGC* _vptr_toString(AnyGC* self) {
+        return _box(static_cast<DartExceptionBox*>(self)->value.toString());
+    }
+    static AnyGC* _vptr_runtimeType(AnyGC* self) {
+        return _box(static_cast<DartExceptionBox*>(self)->value.typeName());
+    }
+    // string 由 StringPool 引用计数持有，没有需要追踪的 AnyGC 字段。
+    static void _gcMark_impl(AnyGC*, int) {}
+};
+
+inline constexpr InheritNode _inh_DartExceptionBox = { &DartExceptionBox::_classInfo, nullptr };
+inline constexpr DartExceptionBoxClassInfo DartExceptionBox::_classInfo = []() constexpr {
+    DartExceptionBoxClassInfo ci{};
+    ci.typeId = dart2cpp_type_id("DartExceptionBox");
+    ci.typeName = "Exception";
+    ci.destroy = &_gcDestroy<DartExceptionBox>;
+    ci.gcMark = &DartExceptionBox::_gcMark_impl;
+    ci.toString = &DartExceptionBox::_vptr_toString;
+    ci.get_runtimeType = &DartExceptionBox::_vptr_runtimeType;
+    ci.inherits = &_inh_DartExceptionBox;
+    return ci;
+}();
+
 inline AnyGC* _box(const DartException& v) {
-    return GC::allocateLocal(new StringBox(v.message));
+    auto* boxed = new DartExceptionBox(v);
+    GC::RootPin pin(boxed);
+    return GC::allocateLocal(boxed);
 }
 
 /// _anyToString — convert AnyGC* to string (null-safe)

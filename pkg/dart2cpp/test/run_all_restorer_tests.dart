@@ -18,6 +18,7 @@ const List<String> _testCases = [
   'static_collections_test',
   'runtime_gap_test',
   'multi_iface_test',
+  'exception_semantics_test',
 ];
 
 class _TestResult {

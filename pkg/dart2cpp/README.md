@@ -50,9 +50,9 @@ brew install emscripten      # prerequisite (em++ on PATH)
 - Standalone WASI output (`-sSTANDALONE_WASM=1`), GC heap grows on demand
   (`-sALLOW_MEMORY_GROWTH`)
 - The seven runtime `.cpp` files compile for wasm without modification
-- Known upstream issue: wasm3's EH unwinding mishandles a throw raised inside
-  nested async event-loop frames (`restorer_edge_test`); the same wasm runs
-  correctly under node/V8
+- The vendored wasm3 includes a fix preventing exited `try_table` handlers
+  from being reactivated during unwinding; nested and deferred C++ exceptions
+  are covered by a standalone regression test
 
 ### Convert a Dart File
 
@@ -69,7 +69,7 @@ build script:
 ├── <program>.h        # shared declarations (all libraries)
 ├── <program>.cpp      # entry library (contains main)
 ├── <lib>.cpp          # one per imported library
-└── build.sh           # clang++ -std=c++17 compile & link
+└── build.sh           # incremental compile & link (.o cache in .dart2cpp)
 ```
 
 Build and run with the generated script:

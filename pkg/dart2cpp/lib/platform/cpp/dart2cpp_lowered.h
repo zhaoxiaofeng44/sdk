@@ -38,6 +38,7 @@
 #include <ctime>
 #include <functional>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
 #include <new>
 #include <regex>

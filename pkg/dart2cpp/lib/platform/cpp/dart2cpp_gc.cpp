@@ -209,18 +209,16 @@ void GC::copyScanPreciseRoots() {
     for (RootPin* pin = _preciseHead; pin; pin = pin->prev) {
         if (!pin->slot) continue;
         AnyGC* candidate = *pin->slot;
+        // 精确根只持有真实 GC 指针；落在 from-space 就拷贝。
         if (!inCopyFromSpace(candidate)) continue;
-        if (!isHeapPointer(candidate)) continue;
         *pin->slot = evacuate(candidate);
     }
 }
 
 void GC::fixupPreciseRoots() {
     for (RootPin* pin = _preciseHead; pin; pin = pin->prev) {
-        if (!pin->slot) continue;
+        if (!pin->slot || !*pin->slot) continue;
         AnyGC* candidate = *pin->slot;
-        if (!candidate) continue;
-        if (!isHeapPointer(candidate)) continue;
         AnyGC* live = mapForward(candidate);
         if (live != candidate) *pin->slot = live;
     }
@@ -239,31 +237,32 @@ void GC::fixupPreciseRootsDelta(uint8_t* oldBase, size_t oldCap, ptrdiff_t delta
 }
 
 void GC::rebuildAfterMinor(uint8_t* fromBegin, uint8_t* fromEnd) {
-    std::vector<AnyGC*> next;
-    next.reserve(_objects.size());
-    std::unordered_set<AnyGC*> seen;
-
-    auto inOldFrom = [&](AnyGC* o) -> bool {
-        if (!o) return false;
-        auto* p = reinterpret_cast<uint8_t*>(o);
-        return p >= fromBegin && p < fromEnd;
-    };
-
-    // _objects 只保留老/大对象；nursery 幸存者靠半空间本身存在，不进注册表
+    bool dropFrom = false;
     for (size_t i = 0; i < _objects.size(); i++) {
         AnyGC* obj = _objects[i];
-        if (inOldFrom(obj)) {
-            // 旧路径下可能有误入 nursery 的注册项：已转发则忽略（在 nursery），
-            // 未转发已销毁。
-            continue;
-        }
-        if (obj && seen.insert(obj).second) next.push_back(obj);
+        if (!obj) continue;
+        auto* p = reinterpret_cast<uint8_t*>(obj);
+        if (p >= fromBegin && p < fromEnd) { dropFrom = true; break; }
     }
 
-    _objects.swap(next);
-    _registered.clear();
-    for (AnyGC* o : _objects) _registered.insert(o);
-    _nurseryCount = countNurseryObjects();
+    // 老对象都不在刚废弃的 from-space 时，跳过整表重建和哈希重插。
+    if (dropFrom) {
+        std::vector<AnyGC*> next;
+        next.reserve(_objects.size());
+        std::unordered_set<AnyGC*> seen;
+        for (size_t i = 0; i < _objects.size(); i++) {
+            AnyGC* obj = _objects[i];
+            if (!obj) continue;
+            auto* p = reinterpret_cast<uint8_t*>(obj);
+            if (p >= fromBegin && p < fromEnd) continue;
+            if (seen.insert(obj).second) next.push_back(obj);
+        }
+        _objects.swap(next);
+        _registered.clear();
+        for (AnyGC* o : _objects) _registered.insert(o);
+    }
+
+    _nurseryCount = _minorNurseryCopies;
 
     for (size_t i = 0; i < _roots.size(); i++) {
         _roots[i] = mapForward(_roots[i]);

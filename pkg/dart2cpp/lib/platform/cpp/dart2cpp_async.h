@@ -142,6 +142,19 @@ inline void promise_completeError(PromiseBase* p, AnyGC* err) {
     p->error = err;
     p->state = PromiseBase::ERROR;
 }
+inline void promise_completeException(PromiseBase* p, const DartException& exception) {
+    GC::RootPin pin(p);
+    promise_completeError(p, _box(exception));
+}
+
+// 所有 await 错误出口共用：内置异常恢复派生类型，原始 error 仍按文本兜底。
+[[noreturn]] inline void promise_rethrowError(AnyGC* error) {
+    if (_isInstanceOf(error, &DartExceptionBox::_classInfo)) {
+        static_cast<DartExceptionBox*>(error)->value.rethrow();
+    }
+    throw DartException(_anyToString(error));
+}
+
 inline bool promise_isCompleted(PromiseBase* p) { return p->state == PromiseBase::COMPLETED; }
 inline bool promise_isError(PromiseBase* p) { return p->state == PromiseBase::ERROR; }
 inline bool promise_isReady(PromiseBase* p) { return p->state == PromiseBase::READY; }
@@ -286,6 +299,18 @@ inline void GC::maybeAutoCollect() {
     }
 }
 
+inline void GC::noteOldAlloc() {
+    if (_collecting || GlobalScheduler::ticking()) return;
+    if (_autoCollectThreshold > 0) {
+        maybeAutoCollect();
+        return;
+    }
+    if (++_allocSinceCollect >= kOldAllocsPerFull) {
+        _allocSinceCollect = 0;
+        collect();
+    }
+}
+
 // ── PromiseBase 延迟实现（依赖 GlobalScheduler 完整类型，见 dart2cpp_async.cpp） ──
 
 // PromiseBase::_vptr_setStartCallback / _vptr_setTickCallback 实现见 dart2cpp_async.cpp。
@@ -298,6 +323,8 @@ Promise<T>* Promise<T>::delayed(int ticks, std::function<T()> computation) {
     GlobalScheduler::instance().registerDelayedTask(ticks, [promise, computation]() {
         try {
             promise_complete(promise, _box(computation()));
+        } catch (const DartException& e) {
+            promise_completeException(promise, e);
         } catch (const std::exception& e) {
             promise_completeError(promise, _box(string(e.what())));
         } catch (...) {
@@ -314,6 +341,8 @@ Promise<T>* Promise<T>::delayed(int ticks, TypeFunction0<T>* computation) {
     GlobalScheduler::instance().registerDelayedTask(ticks, [promise, computation]() {
         try {
             promise_complete(promise, computation ? computation->fnPtr(computation) : _box(T{}));
+        } catch (const DartException& e) {
+            promise_completeException(promise, e);
         } catch (const std::exception& e) {
             promise_completeError(promise, _box(string(e.what())));
         } catch (...) {
@@ -353,6 +382,10 @@ Promise<R>* promise_then(Promise<T>* self, std::function<AnyGC*(T)> onValue) {
             // 直接结果：创建已完成的 Promise
             auto* nextPromise = GC::allocateLocal(new Promise<R>());
             promise_complete(nextPromise, callbackResult);
+            return nextPromise;
+        } catch (const DartException& e) {
+            auto* nextPromise = GC::allocateLocal(new Promise<R>());
+            promise_completeException(nextPromise, e);
             return nextPromise;
         } catch (const std::exception& e) {
             auto* nextPromise = GC::allocateLocal(new Promise<R>());
@@ -395,6 +428,8 @@ Promise<R>* promise_then(Promise<T>* self, std::function<AnyGC*(T)> onValue) {
                     return false;
                 }
                 promise_complete(nextPromise, callbackResult);
+            } catch (const DartException& e) {
+                promise_completeException(nextPromise, e);
             } catch (const std::exception& e) {
                 promise_completeError(nextPromise, _box(string(e.what())));
             }
@@ -412,18 +447,21 @@ Promise<R>* promise_then(Promise<T>* self, std::function<AnyGC*(T)> onValue) {
 
 template<typename T>
 Promise<T>* promise_catchError(Promise<T>* self, std::function<T(AnyGC*)> onError) {
-    // 延迟分配优化：如果已完成，直接传递结果
+    GC::RootPin pinSelf(self);
+    auto* nextPromise = new Promise<T>();
+    GC::RootPin pinNext(nextPromise);
+    GC::allocateLocal(nextPromise);
     if (self->state == PromiseBase::COMPLETED) {
-        auto* nextPromise = GC::allocateLocal(new Promise<T>());
         promise_complete(nextPromise, self->result);
         return nextPromise;
     }
 
     // 如果已错误，执行错误处理
     if (self->state == PromiseBase::ERROR) {
-        auto* nextPromise = GC::allocateLocal(new Promise<T>());
         try {
             promise_complete(nextPromise, _box(onError(self->error)));
+        } catch (const DartException& e) {
+            promise_completeException(nextPromise, e);
         } catch (const std::exception& e) {
             promise_completeError(nextPromise, _box(string(e.what())));
         }
@@ -431,7 +469,6 @@ Promise<T>* promise_catchError(Promise<T>* self, std::function<T(AnyGC*)> onErro
     }
 
     // 正常场景：延迟执行
-    auto* nextPromise = GC::allocateLocal(new Promise<T>());
     nextPromise->addKeepAlive(static_cast<AnyGC*>(self));  // F5：钉住上游 Promise
     nextPromise->onTick = [self, onError, nextPromise]() -> bool {
         if (self->state == PromiseBase::COMPLETED) {
@@ -441,6 +478,8 @@ Promise<T>* promise_catchError(Promise<T>* self, std::function<T(AnyGC*)> onErro
         if (self->state == PromiseBase::ERROR) {
             try {
                 promise_complete(nextPromise, _box(onError(self->error)));
+            } catch (const DartException& e) {
+                promise_completeException(nextPromise, e);
             } catch (const std::exception& e) {
                 promise_completeError(nextPromise, _box(string(e.what())));
             }
@@ -454,47 +493,36 @@ Promise<T>* promise_catchError(Promise<T>* self, std::function<T(AnyGC*)> onErro
 
 template<typename T>
 Promise<T>* promise_whenComplete(Promise<T>* self, std::function<void()> action) {
-    // 延迟分配优化：如果已完成，执行 action 并传递结果
-    if (self->state == PromiseBase::COMPLETED) {
-        auto* nextPromise = GC::allocateLocal(new Promise<T>());
+    GC::RootPin pinSelf(self);
+    auto* nextPromise = new Promise<T>();
+    GC::RootPin pinNext(nextPromise);
+    GC::allocateLocal(nextPromise);
+    auto complete = [self, action, nextPromise]() -> bool {
+        if (self->state != PromiseBase::COMPLETED && self->state != PromiseBase::ERROR) {
+            return false;
+        }
         try {
+            // action 成功才转发原结果；抛出的新异常必须覆盖原错误。
             action();
-            promise_complete(nextPromise, self->result);
+            if (self->state == PromiseBase::ERROR) {
+                promise_completeError(nextPromise, self->error);
+            } else {
+                promise_complete(nextPromise, self->result);
+            }
+        } catch (const DartException& e) {
+            promise_completeException(nextPromise, e);
         } catch (const std::exception& e) {
             promise_completeError(nextPromise, _box(string(e.what())));
+        } catch (...) {
+            promise_completeError(nextPromise, nullptr);
         }
-        return nextPromise;
-    }
-
-    // 如果已错误，执行 action 并传递错误
-    if (self->state == PromiseBase::ERROR) {
-        auto* nextPromise = GC::allocateLocal(new Promise<T>());
-        try { action(); } catch (...) {}
-        promise_completeError(nextPromise, self->error);
-        return nextPromise;
-    }
-
-    // 正常场景：延迟执行
-    auto* nextPromise = GC::allocateLocal(new Promise<T>());
-    nextPromise->addKeepAlive(static_cast<AnyGC*>(self));  // F5：钉住上游 Promise
-    nextPromise->onTick = [self, action, nextPromise]() -> bool {
-        if (self->state == PromiseBase::COMPLETED) {
-            try {
-                action();
-                promise_complete(nextPromise, self->result);
-            } catch (const std::exception& e) {
-                promise_completeError(nextPromise, _box(string(e.what())));
-            }
-            return true;
-        }
-        if (self->state == PromiseBase::ERROR) {
-            try { action(); } catch (...) {}
-            promise_completeError(nextPromise, self->error);
-            return true;
-        }
-        return false;
+        return true;
     };
-    GlobalScheduler::instance().registerActivePromise(nextPromise);
+    if (!complete()) {
+        nextPromise->addKeepAlive(static_cast<AnyGC*>(self));
+        nextPromise->onTick = std::move(complete);
+        GlobalScheduler::instance().registerActivePromise(nextPromise);
+    }
     return nextPromise;
 }
 
@@ -598,17 +626,14 @@ template<typename R>
 struct _PromiseThen {
     template<typename T, typename Closure>
     static Promise<R>* call(Promise<T>* this__, Closure* onValue) {
-        auto* resultPromise = GC::allocateLocal(new Promise<R>());
-        resultPromise->addKeepAlive(static_cast<AnyGC*>(this__));
-        resultPromise->addKeepAlive(static_cast<AnyGC*>(onValue));
-        promise_then<R>(this__, std::function<AnyGC*(T)>([onValue, resultPromise](T val) -> AnyGC* {
+        GC::RootPin pinSelf(this__);
+        GC::RootPin pinCallback(onValue);
+        // 直接返回 then 的 Promise，共用错误捕获/转发及 flatten 路径。
+        auto* resultPromise = promise_then<R>(this__, std::function<AnyGC*(T)>([onValue](T val) -> AnyGC* {
             // fnPtr 为统一擦除签名：实参经 _boxElem 装箱为 AnyGC*
-            AnyGC* result = onValue->fnPtr(onValue, _boxElem(val));
-            if constexpr (!std::is_void_v<R>) {
-                promise_completeTyped(resultPromise, dynAs<R>(result));
-            }
-            return nullptr;
+            return onValue->fnPtr(onValue, _boxElem(val));
         }));
+        resultPromise->addKeepAlive(static_cast<AnyGC*>(onValue));
         return resultPromise;
     }
 };
@@ -652,8 +677,7 @@ T sm_await(PromiseBase* promise) {
     // 如果已完成，直接返回
     if (promise->state == PromiseBase::COMPLETED) return dynAs<T>(promise->result);
     if (promise->state == PromiseBase::ERROR) {
-        throw DartException("Promise completed with error: " +
-            _anyToString(promise->error));
+        promise_rethrowError(promise->error);
     }
 
     // 如果是 READY，启动回调
@@ -663,7 +687,7 @@ T sm_await(PromiseBase* promise) {
         promise->startCallback = nullptr;
         if (promise->state == PromiseBase::COMPLETED) return dynAs<T>(promise->result);
         if (promise->state == PromiseBase::ERROR) {
-            throw DartException("Promise completed with error");
+            promise_rethrowError(promise->error);
         }
     }
 
@@ -683,8 +707,7 @@ T sm_await(PromiseBase* promise) {
     }
 
     if (promise->state == PromiseBase::ERROR) {
-        throw DartException("Promise completed with error: " +
-            _anyToString(promise->error));
+        promise_rethrowError(promise->error);
     }
 
     if constexpr (std::is_same_v<T, AnyGC*>) {

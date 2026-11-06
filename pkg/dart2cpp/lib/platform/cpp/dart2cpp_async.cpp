@@ -109,14 +109,14 @@ int GC::collectMinorInternal() {
     _copyFromBegin = fromBegin;
     _copyFromEnd = fromEnd;
     _gcVisitMode = kVisitCopy;
+    _minorNurseryCopies = 0;
+    _markQueue.clear();
     int flag = _currentFlag;
 
     copyScanPreciseRoots();
-    for (size_t i = 0; i < _roots.size(); i++) {
-        visitFields(_roots[i], flag);
-    }
     _scheduler.gcMark(flag);
     // Minor（无写屏障）：扫描全部老对象字段里的 nursery 指针。
+    // 全局根也在 _objects 里，不必再单独扫一遍 _roots。
     for (size_t i = 0; i < _objects.size(); i++) {
         AnyGC* obj = _objects[i];
         if (!inCopyFromSpace(obj)) {

@@ -139,8 +139,13 @@ private:
         return _entry ? std::string_view(_entry->data, _entry->length) : std::string_view();
     }
 
-    /// 释放当前条目并绑定到内容 [data, data+len) 的池条目
+    /// 释放当前条目并绑定到内容 [data, data+len)。空串不入池，_entry 保持空。
     void _reassign(const char* data, size_t len) {
+        if (!data || len == 0) {
+            if (_entry) StringPool::instance().release(_entry);
+            _entry = nullptr;
+            return;
+        }
         StringPool& pool = StringPool::instance();
         StringPool::Entry* next = pool.acquire(data, len);
         if (_entry) pool.release(_entry);
@@ -156,26 +161,43 @@ private:
     }
 
 public:
-    string() : _entry(StringPool::instance().acquire("", 0)) {}
-    string(const char* s)
-        : _entry(StringPool::instance().acquire(s ? s : "", s ? std::strlen(s) : 0)) {}
-    string(const char* s, size_t len)
-        : _entry(StringPool::instance().acquire(s ? s : "", s ? len : 0)) {}
-    string(std::string_view sv)
-        : _entry(StringPool::instance().acquire(sv.data(), sv.size())) {}
+    // 构造期钉住池，使池比任何 string 更早构造、更晚析构。
+    // 空串本身不持有条目；若先默认构造再赋值，退出时仍能安全 release。
+    static void _pinPool() { StringPool::instance(); }
+
+    string() : _entry(nullptr) { _pinPool(); }
+    string(const char* s) : _entry(nullptr) {
+        _pinPool();
+        if (!s || !*s) return;
+        size_t len = std::strlen(s);
+        _entry = StringPool::instance().acquire(s, len);
+    }
+    string(const char* s, size_t len) : _entry(nullptr) {
+        _pinPool();
+        if (!s || len == 0) return;
+        _entry = StringPool::instance().acquire(s, len);
+    }
+    string(std::string_view sv) : _entry(nullptr) {
+        _pinPool();
+        if (sv.empty()) return;
+        _entry = StringPool::instance().acquire(sv.data(), sv.size());
+    }
     string(size_t count, char c) : _entry(nullptr) {
+        _pinPool();
+        if (count == 0) return;
         char* buf = new char[count + 1];
-        if (count > 0) std::memset(buf, static_cast<unsigned char>(c), count);
+        std::memset(buf, static_cast<unsigned char>(c), count);
         buf[count] = '\0';
         StringPool& pool = StringPool::instance();
         _entry = pool.acquireOwn(buf, count, pool.hashContent(buf, count));
     }
     string(const string& other) : _entry(other._entry) {
+        _pinPool();
         if (_entry) _entry->refCount++;
     }
     string(string&& other) noexcept : _entry(other._entry) {
-        // 源句柄重置为空串条目，保持析构安全
-        other._entry = StringPool::instance().acquire("", 0);
+        _pinPool();
+        other._entry = nullptr;
     }
     ~string() {
         if (_entry) StringPool::instance().release(_entry);
@@ -194,7 +216,7 @@ public:
         if (this != &other) {
             if (_entry) StringPool::instance().release(_entry);
             _entry = other._entry;
-            other._entry = StringPool::instance().acquire("", 0);
+            other._entry = nullptr;
         }
         return *this;
     }
@@ -299,6 +321,25 @@ public:
     size_t find_first_of(const char* s, size_t pos = 0) const { return _view().find_first_of(s ? s : "", pos); }
     size_t find_first_not_of(const char* s, size_t pos = 0) const { return _view().find_first_not_of(s ? s : "", pos); }
     size_t find_last_not_of(const char* s, size_t pos = npos) const { return _view().find_last_not_of(s ? s : "", pos); }
+
+    /// 多段拼接只分配一次、只入池一次。空结果不入池。
+    static string concat(std::initializer_list<string> parts) {
+        size_t n = 0;
+        for (const string& p : parts) n += p.size();
+        if (n == 0) return string();
+        char* buf = new char[n + 1];
+        size_t off = 0;
+        for (const string& p : parts) {
+            size_t sz = p.size();
+            if (sz == 0) continue;
+            std::memcpy(buf + off, p.data(), sz);
+            off += sz;
+        }
+        buf[n] = '\0';
+        string out;
+        out._reassignOwn(buf, n, StringPool::hashContent(buf, n));
+        return out;
+    }
 };
 
 inline string operator+(string lhs, const string& rhs) { lhs += rhs; return lhs; }

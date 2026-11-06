@@ -25,7 +25,8 @@ struct GcHeader {
 enum : uint32_t {
     GC_HDR_LARGE     = 1u << 0,  // 非半空间（超大或不可移动）
     GC_HDR_FORWARDED = 1u << 1,
-    /// 半空间对象 header 魔数（高 16 位）；栈扫描用此区分真对象与偶然整数
+    GC_HDR_AGED      = 1u << 2,  // 已在 nursery 中存活过一次；下次收集晋升老区
+    /// 半空间对象 header 魔数（高 16 位）；区分真对象与偶然整数
     GC_HDR_MAGIC      = 0xA10Cu << 16,
     GC_HDR_MAGIC_MASK = 0xFFFFu << 16,
 };
@@ -44,10 +45,13 @@ struct AnyGC {
 // 2. GC — Nursery Cheney 拷贝回收 + 老对象标记清除（单线程）
 //
 // 概念（刻意保持简单，无写屏障 / 无多线程 / 无保守栈扫描）：
-//   - 小对象 bump 分配进 nursery 半空间
-//   - nursery 满 → Minor GC：精确根 + 全局根 + 全部老对象字段 → Cheney 拷贝
-//   - Full GC：标记（精确根/全局根/调度器）→ 疏散存活 nursery → fixup → 清死老对象
+//   - 小对象 bump 分配进 nursery 半空间；半空间满才 Minor（不按分配次数再收一次）
+//   - 存活一次的对象打上 AGED；再存活则晋升到不可移动老区，之后不再被 Cheney 反复拷贝
+//   - 每 kFullEveryMinors 次 Minor 的下一次压力改走 Full；大对象在阈值关闭时按次数 Full
+//   - Minor：精确根 + 调度器 + 全部老对象字段 → 拷贝/晋升 nursery；老对象本轮不回收
+//   - Full：标记（精确根/全局根/调度器）→ 疏散存活 nursery → fixup → 清死老对象
 //   - 无写屏障：Minor 把全部老对象当根；栈局部必须经 GC::RootPin 精确登记
+//   - setAutoCollectThreshold(n>0) 恢复按次数收集，供测试把对象数压在确定上界
 // ============================================================================
 
 class GC {
@@ -100,11 +104,15 @@ private:
     /// Cheney copy 期间 from-space 已分配区间 [begin, end)
     static uint8_t* _copyFromBegin;
     static uint8_t* _copyFromEnd;
+    /// 本轮 Minor 拷贝进 to-space 的对象数（晋升老区的不计入）
+    static int _minorNurseryCopies;
 
     static constexpr size_t kAlign = alignof(std::max_align_t);
     static constexpr size_t kLargeThreshold = 4096;      // ≥ 此大小走大对象堆
     static constexpr size_t kDefaultSemiSize = 2 * 1024 * 1024;
     static constexpr int kFullEveryMinors = 8;
+    /// 默认关闭按次数收集时，大对象/全局根每这么多次分配做一次 Full
+    static constexpr int kOldAllocsPerFull = 1024;
     static size_t _configuredSemiSize;                   // 可测：初始/目标半空间大小
 
     static size_t alignUp(size_t n) {
@@ -197,13 +205,14 @@ public:
         GcHeader* h = headerOf(base);
         if (!(h->flags & GC_HDR_LARGE) && inNursery(base)) {
             ++_nurseryCount;
-            maybeAutoCollect();
+            // 半空间满已在 allocInNursery 里收集。正阈值仅供测试按次数再收。
+            if (_autoCollectThreshold > 0) maybeAutoCollect();
             return obj;
         }
         if (_registered.insert(base).second) {
             _objects.push_back(base);
         }
-        maybeAutoCollect();
+        noteOldAlloc();
         return obj;
     }
 
@@ -232,7 +241,7 @@ public:
         if (!found) {
             _roots.push_back(base);
         }
-        maybeAutoCollect();
+        noteOldAlloc();
         return static_cast<T*>(base);
     }
 
@@ -250,6 +259,8 @@ public:
     static int collectMinor();
 
     static void maybeAutoCollect();
+    /// 老对象/全局根的收集触发。阈值 >0 时走 maybeAutoCollect，否则按 kOldAllocsPerFull。
+    static void noteOldAlloc();
 
     static void setAutoCollectThreshold(int n) { _autoCollectThreshold = n; }
     static int autoCollectThreshold() { return _autoCollectThreshold; }
@@ -274,7 +285,7 @@ inline std::vector<AnyGC*> GC::_objects;
 inline std::vector<AnyGC*> GC::_roots;
 inline std::unordered_set<AnyGC*> GC::_registered;
 inline int GC::_allocSinceCollect = 0;
-inline int GC::_autoCollectThreshold = 10000;
+inline int GC::_autoCollectThreshold = 0;
 inline bool GC::_collecting = false;
 inline GC::RootPin* GC::_preciseHead = nullptr;
 inline std::vector<AnyGC*> GC::_markQueue;
@@ -294,6 +305,7 @@ inline ptrdiff_t GC::_delta = 0;
 inline size_t GC::_configuredSemiSize = 0;
 inline uint8_t* GC::_copyFromBegin = nullptr;
 inline uint8_t* GC::_copyFromEnd = nullptr;
+inline int GC::_minorNurseryCopies = 0;
 
 // 空间管理 / collect / 统计等冷路径实现见 dart2cpp_gc.cpp；
 // collectMinorInternal / collectMinor / collect 定义在 dart2cpp_async.cpp
@@ -303,9 +315,11 @@ inline void* GC::allocInNursery(size_t objSize) {
     size_t total = alignUp(sizeof(GcHeader) + objSize);
     if (!_space[0]) ensureSpaces(configuredSemiSize());
     uint8_t* end = _space[_fromSpace] + _spaceCapacity;
-    if (_bump + total > end) {
+        if (_bump + total > end) {
         if (!_collecting) {
-            collectMinor();  // 分配压力走 Minor（Cheney），避免每次 Full
+            // 半空间满才收集。满 kFullEveryMinors 次 Minor 后这一轮改 Full，清老对象。
+            if (_minorsSinceFull >= kFullEveryMinors) collect();
+            else collectMinor();
             end = _space[_fromSpace] + _spaceCapacity;
         }
         if (_bump + total > end) {
@@ -386,30 +400,45 @@ struct DartException;
 // ============================================================================
 
 struct DartException : std::exception {
+    // 只复制内置异常的 kind/message，不跨异步回调保留 C++ 异常对象。
+    enum class Kind {
+        Exception, StateError, ArgumentError, RangeError,
+        FormatException, UnsupportedError, UnimplementedError
+    };
     string message;
-    DartException(const string& msg) : message(msg) {}
+    Kind kind;
+    DartException(const string& msg, Kind k = Kind::Exception) : message(msg), kind(k) {}
     const char* what() const noexcept override { return message.c_str(); }
-    virtual string toString() const { return "Exception: " + message; }
+    const char* typeName() const {
+        switch (kind) {
+            case Kind::StateError: return "StateError";
+            case Kind::ArgumentError: return "ArgumentError";
+            case Kind::RangeError: return "RangeError";
+            case Kind::FormatException: return "FormatException";
+            case Kind::UnsupportedError: return "UnsupportedError";
+            case Kind::UnimplementedError: return "UnimplementedError";
+            case Kind::Exception: return "Exception";
+        }
+        return "Exception";
+    }
+    virtual string toString() const { return string(typeName()) + ": " + message; }
+    [[noreturn]] void rethrow() const;
 };
 
 struct DartStateError : DartException {
-    DartStateError(const string& msg) : DartException(msg) {}
-    string toString() const override { return "StateError: " + message; }
+    DartStateError(const string& msg) : DartException(msg, Kind::StateError) {}
 };
 
 struct DartArgumentError : DartException {
-    DartArgumentError(const string& msg) : DartException(msg) {}
-    string toString() const override { return "ArgumentError: " + message; }
+    DartArgumentError(const string& msg) : DartException(msg, Kind::ArgumentError) {}
 };
 
 struct DartRangeError : DartException {
-    DartRangeError(const string& msg) : DartException(msg) {}
-    string toString() const override { return "RangeError: " + message; }
+    DartRangeError(const string& msg) : DartException(msg, Kind::RangeError) {}
 };
 
 struct DartFormatException : DartException {
-    DartFormatException(const string& msg) : DartException(msg) {}
-    string toString() const override { return "FormatException: " + message; }
+    DartFormatException(const string& msg) : DartException(msg, Kind::FormatException) {}
 };
 
 // string_toInt / string_toDouble — 定义在 dart2cpp_string_ops.cpp（依赖 DartFormatException）
@@ -417,14 +446,25 @@ int64_t string_toInt(const string& s);
 double string_toDouble(const string& s);
 
 struct DartUnsupportedError : DartException {
-    DartUnsupportedError(const string& msg) : DartException(msg) {}
-    string toString() const override { return "UnsupportedError: " + message; }
+    DartUnsupportedError(const string& msg) : DartException(msg, Kind::UnsupportedError) {}
 };
 
 struct DartUnimplementedError : DartException {
-    DartUnimplementedError(const string& msg) : DartException(msg) {}
-    string toString() const override { return "UnimplementedError: " + message; }
+    DartUnimplementedError(const string& msg) : DartException(msg, Kind::UnimplementedError) {}
 };
+
+[[noreturn]] inline void DartException::rethrow() const {
+    switch (kind) {
+        case Kind::StateError: throw DartStateError(message);
+        case Kind::ArgumentError: throw DartArgumentError(message);
+        case Kind::RangeError: throw DartRangeError(message);
+        case Kind::FormatException: throw DartFormatException(message);
+        case Kind::UnsupportedError: throw DartUnsupportedError(message);
+        case Kind::UnimplementedError: throw DartUnimplementedError(message);
+        case Kind::Exception: throw DartException(message);
+    }
+    throw DartException(message);
+}
 
 struct ReachabilityError {
     string _msg;
@@ -636,6 +676,25 @@ inline AnyGC* GC::evacuate(AnyGC* obj) {
         return obj;  // 老/大对象不进 nursery Cheney
     }
 
+    // 第二次存活：晋升到不可移动老区，避免之后每次 Minor 都 memcpy。
+    // 字段里的 nursery 指针由 cheneyDrain 扫 _markQueue 继续拷贝（不递归）。
+    if (h->flags & GC_HDR_AGED) {
+        size_t objSize = h->size;
+        void* mem = allocRaw(objSize, true);
+        std::memcpy(mem, obj, objSize);
+        auto* dst = static_cast<AnyGC*>(mem);
+        dst->gcFlag = obj->gcFlag;
+        h->flags |= GC_HDR_FORWARDED;
+        h->forward = dst;
+        if (_registered.insert(dst).second) {
+            _objects.push_back(dst);
+        }
+        if (_gcVisitMode == kVisitCopy) {
+            _markQueue.push_back(dst);
+        }
+        return dst;
+    }
+
     // 注：allocateGlobal 会 promote 出 nursery，故 from-space 对象不会是 root，
     // 这里不再线性扫 _roots（否则每对象 O(|roots|) 打爆 Minor）。
 
@@ -655,13 +714,14 @@ inline AnyGC* GC::evacuate(AnyGC* obj) {
     auto* nh = reinterpret_cast<GcHeader*>(_toBump);
     _toBump += total;
     nh->size = h->size;
-    nh->flags = GC_HDR_MAGIC;
+    nh->flags = GC_HDR_MAGIC | GC_HDR_AGED;  // 下一次收集再晋升
     nh->forward = nullptr;
     AnyGC* dst = reinterpret_cast<AnyGC*>(nh + 1);
     std::memcpy(dst, obj, objSize);
     h->flags |= GC_HDR_FORWARDED;
     h->forward = dst;
     dst->gcFlag = obj->gcFlag;
+    if (_gcVisitMode == kVisitCopy) ++_minorNurseryCopies;
     return dst;
 }
 
@@ -673,13 +733,19 @@ inline void GC::visitFields(AnyGC* obj, int flag) {
 }
 
 inline void GC::cheneyDrain(int flag) {
-    while (_scan < _toBump) {
-        auto* h = reinterpret_cast<GcHeader*>(_scan);
-        AnyGC* obj = reinterpret_cast<AnyGC*>(h + 1);
-        size_t total = alignUp(sizeof(GcHeader) + h->size);
-        _scan += total;
-        visitFields(obj, flag);
+    size_t tenured = 0;
+    while (_scan < _toBump || tenured < _markQueue.size()) {
+        if (_scan < _toBump) {
+            auto* h = reinterpret_cast<GcHeader*>(_scan);
+            AnyGC* obj = reinterpret_cast<AnyGC*>(h + 1);
+            size_t total = alignUp(sizeof(GcHeader) + h->size);
+            _scan += total;
+            visitFields(obj, flag);
+        } else {
+            visitFields(_markQueue[tenured++], flag);
+        }
     }
+    _markQueue.clear();
 }
 
 
