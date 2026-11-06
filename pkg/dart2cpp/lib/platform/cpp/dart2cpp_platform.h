@@ -37,7 +37,7 @@ struct PlatformIO {
     using Sink = void(*)(const char* data, size_t len);
 
 private:
-    inline static Sink _sink = nullptr;  // null → 默认 stdout
+    static Sink _sink;  // 唯一定义在 dart2cpp_platform.cpp；null → 默认 stdout
 
 public:
     /// 替换输出落地（无 stdout 的目标平台在此挂接）；返回前一个 sink

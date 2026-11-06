@@ -62,19 +62,35 @@ dart tool/convert_dual.dart <source.dart> <output_dir>
 
 By default this emits **multiple C++ files** — one `.cpp` per Dart library the
 entry imports (local files and `package:` libraries), plus a shared header and a
-build script:
+build script. The script archives those sources into a business library and
+links the shared runtime:
 
 ```
 <output_dir>/
 ├── <program>.h        # shared declarations (all libraries)
 ├── <program>.cpp      # entry library (contains main)
 ├── <lib>.cpp          # one per imported library
+├── lib<program>.a     # business library (produced by build.sh)
+├── <program>          # executable linked against the shared runtime
 └── build.sh           # incremental compile & link (.o cache in .dart2cpp)
 ```
 
-Build and run with the generated script:
+The runtime is a separate library. `build_runtime.sh` builds it once beside
+the headers; every business `build.sh` that uses the same runtime directory
+links that copy instead of compiling the runtime again:
+
+```
+lib/platform/cpp/.dart2cpp_runtime/
+├── libdart2cpp_runtime.a       # static runtime (ASan, wasm, fully static)
+└── libdart2cpp_runtime.dylib   # shared runtime (.so on Linux)
+```
+
+Process-wide state — the GC heap, the scheduler, the string pool, and the
+print sink — has a single definition in that shared library. Additional
+business libraries built with `-shared` against it see the same heap.
 
 ```bash
+bash lib/platform/cpp/build_runtime.sh
 bash <output_dir>/build.sh && <output_dir>/<program>
 ```
 
@@ -83,11 +99,12 @@ Options:
 - `--single` — emit one combined `.cpp` (legacy layout).
 - `--packages=<package_config.json>` — resolve `package:` imports.
 
-Generated C++ depends on the runtime header `lib/platform/cpp/dart2cpp_lowered.h`.
-For a single file you can still compile directly:
+Generated C++ includes `lib/platform/cpp/dart2cpp_lowered.h`. Link the runtime
+library; the headers alone do not contain the heap or the string pool:
 
 ```bash
-clang++ -std=c++17 -I lib/platform/cpp <output>.cpp -o <output>
+clang++ -std=c++17 -I lib/platform/cpp <output>.cpp \
+  lib/platform/cpp/.dart2cpp_runtime/libdart2cpp_runtime.dylib -o <output>
 ```
 
 ### Programmatic API
@@ -117,7 +134,9 @@ lib/
 │   └── cpp_emitter.dart                # C++ code emitter
 └── platform/
     └── cpp/
-        └── dart2cpp_lowered.h          # C++ runtime (GC, vtable, closures, async, collections)
+        ├── dart2cpp_lowered.h          # runtime API (templates stay inline)
+        ├── dart2cpp_*.cpp              # one copy of GC / scheduler / string pool
+        └── build_runtime.sh            # packages libdart2cpp_runtime
 
 test/                                   # Test suite (10 cases) + GC/leak verification
 tool/                                   # Development utilities

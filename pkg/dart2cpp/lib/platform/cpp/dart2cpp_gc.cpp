@@ -4,6 +4,34 @@
 
 #include "dart2cpp_lowered.h"
 
+// 进程内唯一的 GC 堆。多个业务库链接 libdart2cpp_runtime 时共享这些对象。
+int GC::_currentFlag = 0;
+std::vector<AnyGC*> GC::_objects;
+std::vector<AnyGC*> GC::_roots;
+std::unordered_set<AnyGC*> GC::_registered;
+int GC::_allocSinceCollect = 0;
+int GC::_autoCollectThreshold = 0;
+bool GC::_collecting = false;
+GC::RootPin* GC::_preciseHead = nullptr;
+std::vector<AnyGC*> GC::_markQueue;
+int GC::_minorsSinceFull = 0;
+int GC::_nurseryCount = 0;
+uint8_t* GC::_space[2] = {nullptr, nullptr};
+size_t GC::_spaceCapacity = 0;
+int GC::_fromSpace = 0;
+uint8_t* GC::_bump = nullptr;
+uint8_t* GC::_scan = nullptr;
+uint8_t* GC::_toBump = nullptr;
+int GC::_gcVisitMode = GC::kVisitMark;
+bool GC::_deltaActive = false;
+uint8_t* GC::_deltaOldBase = nullptr;
+size_t GC::_deltaOldCap = 0;
+ptrdiff_t GC::_delta = 0;
+size_t GC::_configuredSemiSize = 0;
+uint8_t* GC::_copyFromBegin = nullptr;
+uint8_t* GC::_copyFromEnd = nullptr;
+int GC::_minorNurseryCopies = 0;
+
 // ── 空间管理 ──
 
 void GC::ensureSpaces(size_t minCapacity) {

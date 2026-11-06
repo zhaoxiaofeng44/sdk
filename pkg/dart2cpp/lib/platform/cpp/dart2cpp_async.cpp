@@ -5,6 +5,9 @@
 
 #include "dart2cpp_lowered.h"
 
+// 进程内唯一调度器。与 GC 堆一起放在运行库，供全部业务库共用。
+GlobalScheduler GC::_scheduler;
+
 // ── PromiseBase 析构：从调度器自注销（F2 修复） ──
 
 PromiseBase::~PromiseBase() {

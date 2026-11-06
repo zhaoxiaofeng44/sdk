@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 CXX=clang++
 CXXFLAGS="-std=c++17 -O2 -I lib/platform/cpp"
 # 运行时实现（h/cpp 拆分后冷代码在 .cpp，链接时一并编译）
-RT_CPP="lib/platform/cpp/dart2cpp_platform.cpp lib/platform/cpp/dart2cpp_gc.cpp lib/platform/cpp/dart2cpp_async.cpp lib/platform/cpp/dart2cpp_box.cpp lib/platform/cpp/dart2cpp_print.cpp lib/platform/cpp/dart2cpp_string_ops.cpp lib/platform/cpp/dart2cpp_datetime.cpp"
+RT_CPP="lib/platform/cpp/dart2cpp_platform.cpp lib/platform/cpp/dart2cpp_string.cpp lib/platform/cpp/dart2cpp_gc.cpp lib/platform/cpp/dart2cpp_async.cpp lib/platform/cpp/dart2cpp_box.cpp lib/platform/cpp/dart2cpp_print.cpp lib/platform/cpp/dart2cpp_string_ops.cpp lib/platform/cpp/dart2cpp_datetime.cpp"
 OUT=cpp_output/gc_perf
 mkdir -p "$OUT"
 

@@ -59,10 +59,9 @@ public:
         _buckets.clear();
     }
 
-    static StringPool& instance() {
-        static StringPool pool;
-        return pool;
-    }
+    /// 进程内唯一字符串池。定义在 dart2cpp_string.cpp，
+    /// 不能放在头内：函数局部 static 会按共享库各复制一份。
+    static StringPool& instance();
 
     /// 从池中获取（或创建）内容为 [data, data+len) 的条目，引用计数 +1
     Entry* acquire(const char* data, size_t len) {

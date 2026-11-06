@@ -39,9 +39,11 @@ TESTS=(
     "runtime_exception_test"
 )
 
-# 运行时实现（h/cpp 拆分后冷代码在 .cpp，与原生链接点一致）
+# wasm 无法链接宿主上的 libdart2cpp_runtime，这里把同一批运行时源
+# 编成一份 wasm 静态库，各用例只链接它、不再重复编译。
 RT_CPP=(
     lib/platform/cpp/dart2cpp_platform.cpp
+    lib/platform/cpp/dart2cpp_string.cpp
     lib/platform/cpp/dart2cpp_gc.cpp
     lib/platform/cpp/dart2cpp_async.cpp
     lib/platform/cpp/dart2cpp_box.cpp
@@ -113,6 +115,12 @@ for source in "${RT_CPP[@]}"; do
     em++ "${EMCC_COMPILE_FLAGS[@]}" -I lib/platform/cpp -c "$source" -o "$object" || exit 1
     RT_OBJECTS+=("$object")
 done
+RT_LIB="$OUT/runtime/libdart2cpp_runtime.a"
+if command -v emar > /dev/null 2>&1; then
+    emar rcs "$RT_LIB" "${RT_OBJECTS[@]}"
+else
+    ar rcs "$RT_LIB" "${RT_OBJECTS[@]}"
+fi
 
 PASS=0
 FAIL=0
@@ -133,7 +141,9 @@ for test in "${TESTS[@]}"; do
 
     # Compile
     echo "Compiling (emcc)..."
-    if ! em++ "${EMCC_FLAGS[@]}" -I lib/platform/cpp "${RT_OBJECTS[@]}" "$CPP_FILE" -o "$WASM_FILE" 2> "$OUT/${test}_compile.log"; then
+    if ! em++ "${EMCC_FLAGS[@]}" -I lib/platform/cpp "$CPP_FILE" \
+        -Wl,--whole-archive "$RT_LIB" -Wl,--no-whole-archive \
+        -o "$WASM_FILE" 2> "$OUT/${test}_compile.log"; then
         echo "❌ COMPILE FAILED"
         tail -20 "$OUT/${test}_compile.log"
         RESULTS+="❌ $test: COMPILE FAILED\n"

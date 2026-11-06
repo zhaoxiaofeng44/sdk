@@ -4,6 +4,9 @@
 
 #include "dart2cpp_lowered.h"
 
+// 进程内唯一输出 sink。业务库调用 setSink 后，其它业务库的 print 走同一处。
+PlatformIO::Sink PlatformIO::_sink = nullptr;
+
 // ── PlatformTime ──
 
 int64_t PlatformTime::nowWallClockMicros() {

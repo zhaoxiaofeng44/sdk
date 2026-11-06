@@ -276,9 +276,8 @@ public:
     void reset();
 };
 
-// ── GC 静态成员定义（依赖 GlobalScheduler 完整类型） ──
+// ── GC::_scheduler 的唯一定义在 dart2cpp_async.cpp（依赖完整类型） ──
 
-inline GlobalScheduler GC::_scheduler;
 inline GlobalScheduler& GC::scheduler() { return _scheduler; }
 
 // PromiseBase 析构从调度器自注销（F2 修复），实现见 dart2cpp_async.cpp。

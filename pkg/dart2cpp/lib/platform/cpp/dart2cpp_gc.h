@@ -280,32 +280,8 @@ public:
     static GlobalScheduler& scheduler();
 };
 
-inline int GC::_currentFlag = 0;
-inline std::vector<AnyGC*> GC::_objects;
-inline std::vector<AnyGC*> GC::_roots;
-inline std::unordered_set<AnyGC*> GC::_registered;
-inline int GC::_allocSinceCollect = 0;
-inline int GC::_autoCollectThreshold = 0;
-inline bool GC::_collecting = false;
-inline GC::RootPin* GC::_preciseHead = nullptr;
-inline std::vector<AnyGC*> GC::_markQueue;
-inline int GC::_minorsSinceFull = 0;
-inline int GC::_nurseryCount = 0;
-inline uint8_t* GC::_space[2] = {nullptr, nullptr};
-inline size_t GC::_spaceCapacity = 0;
-inline int GC::_fromSpace = 0;
-inline uint8_t* GC::_bump = nullptr;
-inline uint8_t* GC::_scan = nullptr;
-inline uint8_t* GC::_toBump = nullptr;
-inline int GC::_gcVisitMode = GC::kVisitMark;
-inline bool GC::_deltaActive = false;
-inline uint8_t* GC::_deltaOldBase = nullptr;
-inline size_t GC::_deltaOldCap = 0;
-inline ptrdiff_t GC::_delta = 0;
-inline size_t GC::_configuredSemiSize = 0;
-inline uint8_t* GC::_copyFromBegin = nullptr;
-inline uint8_t* GC::_copyFromEnd = nullptr;
-inline int GC::_minorNurseryCopies = 0;
+// 进程级 GC 状态只在 dart2cpp_gc.cpp 定义一份。头内若写成 inline，
+// 每个业务共享库都会得到自己的堆，多个业务无法共享同一运行库。
 
 // 空间管理 / collect / 统计等冷路径实现见 dart2cpp_gc.cpp；
 // collectMinorInternal / collectMinor / collect 定义在 dart2cpp_async.cpp

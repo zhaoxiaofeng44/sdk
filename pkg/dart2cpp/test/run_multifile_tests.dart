@@ -206,8 +206,10 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
     final originalRuntime = Directory('$pkgRoot/lib/platform/cpp');
     for (final file
         in originalRuntime.listSync(recursive: true).whereType<File>()) {
-      final target = File(
-          '${runtime.path}/${file.path.substring(originalRuntime.path.length + 1)}');
+      final rel = file.path.substring(originalRuntime.path.length + 1);
+      // 运行库构建缓存属于产物，不能带进这份副本，否则冷构建会误判为已最新。
+      if (rel.startsWith('.dart2cpp_runtime/')) continue;
+      final target = File('${runtime.path}/$rel');
       target.parent.createSync(recursive: true);
       file.copySync(target.path);
     }
@@ -344,7 +346,8 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
     await build('compiler change', all);
     await build('compiler hot', {}, link: false);
     File(script).writeAsStringSync('\n# script edit\n', mode: FileMode.append);
-    await build('script change', all);
+    // 业务 build.sh 的内容只进入用户对象指纹；运行库由 build_runtime.sh 自己的指纹覆盖。
+    await build('script change', users);
 
     final extra = File("${runtime.path}/extra runtime's.cpp");
     extra.writeAsStringSync('int incremental_build_probe() { return 1; }\n');
@@ -372,8 +375,9 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
 
     extra.writeAsStringSync(
         'void incremental_missing();\nvoid incremental_probe() { incremental_missing(); }\n');
-    await build('link failure', {extra.path}, linkFailure: true);
-    await build('link failure retry', {}, linkFailure: true);
+    // 未定义符号在运行库链接阶段失败，业务脚本还没打印 Linking。
+    await build('link failure', {extra.path}, link: false, linkFailure: true);
+    await build('link failure retry', {}, link: false, linkFailure: true);
     extra.deleteSync();
     await build('link recovery', {});
     await build('final hot', {}, link: false);
