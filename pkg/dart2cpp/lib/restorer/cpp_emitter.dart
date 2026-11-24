@@ -590,8 +590,23 @@ fi
   /// 判断是否是用户库（需要转换的库）。
   /// `dart:` 库由运行时头文件提供；`package:` 库（多 package 支持）与
   /// 本地文件库一并参与转换。
+  /// `native_host.dart` 是底层扩展的 Dart 实现，转 C++ 时不发射，
+  /// 调用点落到运行时同名函数。
   static bool _isUserLibrary(Library lib) {
-    return !lib.importUri.toString().startsWith('dart:');
+    final uri = lib.importUri.toString();
+    if (uri.startsWith('dart:')) return false;
+    if (_isNativeHostLibrary(lib)) return false;
+    return true;
+  }
+
+  /// 底层扩展库：导出 dart2cppHostLoadLibrary，函数体只在 Dart VM 上执行。
+  static bool _isNativeHostLibrary(Library lib) {
+    final uri = lib.importUri.toString();
+    if (!uri.endsWith('/native_host.dart')) return false;
+    for (final proc in lib.procedures) {
+      if (proc.name.text == 'dart2cppHostLoadLibrary') return true;
+    }
+    return false;
   }
 
   /// Quote one argument for the generated POSIX shell script.
@@ -2560,7 +2575,29 @@ fi
         _addForwardDecl('$fieldType& $accessorName()');
         final inlinePrefix = hasTemplate ? 'inline ' : '';
         if (field.initializer != null) {
+          String? savedMapKeyType, savedMapValueType, savedCollElemType;
+          final dartType = field.type;
+          if (dartType is InterfaceType) {
+            final clsName = dartType.classNode.name;
+            if (clsName == 'Map' && dartType.typeArguments.length >= 2) {
+              savedMapKeyType = _expectedMapKeyType;
+              savedMapValueType = _expectedMapValueType;
+              _expectedMapKeyType = _cppType(dartType.typeArguments[0]);
+              _expectedMapValueType = _cppType(dartType.typeArguments[1]);
+            } else if ((clsName == 'List' || clsName == 'Set') &&
+                dartType.typeArguments.isNotEmpty) {
+              savedCollElemType = _expectedCollectionElementType;
+              _expectedCollectionElementType = _cppType(dartType.typeArguments[0]);
+            }
+          }
           final initVal = _emitCppExpr(field.initializer!);
+          if (savedMapKeyType != null || savedMapValueType != null) {
+            _expectedMapKeyType = savedMapKeyType;
+            _expectedMapValueType = savedMapValueType;
+          }
+          if (savedCollElemType != null) {
+            _expectedCollectionElementType = savedCollElemType;
+          }
           var storageInit = initVal;
           if (fieldType.endsWith('*') && initVal != 'nullptr') {
             storageInit = 'GC::allocateGlobal($initVal)';
@@ -3225,6 +3262,308 @@ fi
   // 方法
   // ==========================================================================
 
+  /// 业务库接口上只声明、不实现的方法。方法名即库导出的全局符号，没有类方法。
+  bool _emitNativeBindingForwarder(Procedure proc, Class? classNode) {
+    if (classNode == null || !proc.isNoSuchMethodForwarder || proc.isStatic) {
+      return false;
+    }
+    if (proc.isGetter || proc.isSetter || proc.isFactory) return false;
+    if (!_extendsNativeLibrary(classNode)) return false;
+    if (proc.function.namedParameters.isNotEmpty) {
+      _emitNativeReject('unsupported native value');
+      return true;
+    }
+    final kinds = <String>[];
+    final names = <String>[];
+    for (final param in proc.function.positionalParameters) {
+      final kind = _nativeSlotKind(param.type);
+      if (kind == null || kind == 'void') {
+        _emitNativeReject('unsupported native value');
+        return true;
+      }
+      kinds.add(kind);
+      names.add(_cleanName(param.name ?? 'p${names.length}'));
+    }
+    final retKind = _nativeSlotKind(proc.function.returnType);
+    if (retKind == null) {
+      _emitNativeReject('unsupported native value');
+      return true;
+    }
+    final symbol = proc.name.text.replaceAll('\\', r'\\').replaceAll('"', r'\"');
+    _implBuf.writeln(
+        '${_pad}NativeCallsValue* _d2cBound = NativeLibrary__bind(this_);');
+    _emitGcRootPin('_d2cBound', _implBuf);
+    _implBuf.writeln(
+        '${_pad}int64_t _d2cFn = NativeCalls_resolve(_d2cBound, string("$symbol"));');
+    for (var i = 0; i < kinds.length; i++) {
+      if (kinds[i] == 'D2C_KIND_BYTES') {
+        _implBuf.writeln('${_pad}std::vector<unsigned char> _d2cBytes$i;');
+      } else if (kinds[i] == 'D2C_KIND_BOOL_ARRAY') {
+        _implBuf.writeln('${_pad}std::vector<unsigned char> _d2cBools$i;');
+      }
+    }
+    if (names.isEmpty) {
+      _implBuf.writeln('${_pad}dart2cpp_slot _d2cOut;');
+      _implBuf.writeln('${_pad}std::memset(&_d2cOut, 0, sizeof(_d2cOut));');
+      _implBuf.writeln('${_pad}dart2cppHostCall(_d2cFn, nullptr, 0, &_d2cOut);');
+    } else {
+      _implBuf.writeln('${_pad}dart2cpp_slot _d2cArgs[${names.length}];');
+      _implBuf.writeln(
+          '${_pad}std::memset(_d2cArgs, 0, sizeof(_d2cArgs));');
+      for (var i = 0; i < kinds.length; i++) {
+        _emitNativeSlotArg(i, kinds[i], names[i]);
+      }
+      _implBuf.writeln('${_pad}dart2cpp_slot _d2cOut;');
+      _implBuf.writeln('${_pad}std::memset(&_d2cOut, 0, sizeof(_d2cOut));');
+      _implBuf.writeln(
+          '${_pad}dart2cppHostCall(_d2cFn, _d2cArgs, ${names.length}, &_d2cOut);');
+    }
+    _emitNativeSlotReturn(retKind);
+    return true;
+  }
+
+  void _emitNativeReject(String message) {
+    final escaped = message.replaceAll('\\', r'\\').replaceAll('"', r'\"');
+    _implBuf.writeln('${_pad}throw DartStateError(string("$escaped"));');
+  }
+
+  /// 签名类型到槽位 kind。只接受全局函数能携带的那几种值。
+  String? _nativeSlotKind(DartType type) {
+    if (type is VoidType) return 'void';
+    if (type.nullability == Nullability.nullable) return null;
+    if (type is! InterfaceType) return null;
+    final name = type.classNode.name;
+    switch (name) {
+      case 'int':
+        return 'D2C_KIND_INT';
+      case 'double':
+        return 'D2C_KIND_DOUBLE';
+      case 'bool':
+        return 'D2C_KIND_BOOL';
+      case 'String':
+        return 'D2C_KIND_TEXT';
+      case 'Bytes':
+        final uri = type.classNode.enclosingLibrary.importUri.toString();
+        if (!uri.endsWith('/native_bytes.dart')) return null;
+        return 'D2C_KIND_BYTES';
+      case 'List':
+        if (type.typeArguments.length != 1) return null;
+        final inner = type.typeArguments[0];
+        if (inner is! InterfaceType) return null;
+        if (inner.nullability == Nullability.nullable) return null;
+        switch (inner.classNode.name) {
+          case 'int':
+            return 'D2C_KIND_INT_ARRAY';
+          case 'double':
+            return 'D2C_KIND_DOUBLE_ARRAY';
+          case 'bool':
+            return 'D2C_KIND_BOOL_ARRAY';
+        }
+        return null;
+    }
+    return null;
+  }
+
+  void _emitNativeSlotArg(int index, String kind, String name) {
+    final slot = '_d2cArgs[$index]';
+    switch (kind) {
+      case 'D2C_KIND_INT':
+        _implBuf.writeln('${_pad}$slot.kind = D2C_KIND_INT;');
+        _implBuf.writeln('${_pad}$slot.count = 1;');
+        _implBuf.writeln('${_pad}$slot.i = $name;');
+        return;
+      case 'D2C_KIND_DOUBLE':
+        _implBuf.writeln('${_pad}$slot.kind = D2C_KIND_DOUBLE;');
+        _implBuf.writeln('${_pad}$slot.count = 1;');
+        _implBuf.writeln('${_pad}$slot.d = $name;');
+        return;
+      case 'D2C_KIND_BOOL':
+        _implBuf.writeln('${_pad}$slot.kind = D2C_KIND_BOOL;');
+        _implBuf.writeln('${_pad}$slot.count = 1;');
+        _implBuf.writeln('${_pad}$slot.i = $name ? 1 : 0;');
+        return;
+      case 'D2C_KIND_TEXT':
+        _implBuf.writeln('${_pad}$slot.kind = D2C_KIND_TEXT;');
+        _implBuf.writeln(
+            '${_pad}$slot.count = static_cast<int32_t>($name.size());');
+        _implBuf.writeln(
+            '${_pad}$slot.ptr = const_cast<char*>($name.c_str());');
+        return;
+      case 'D2C_KIND_BYTES':
+        _implBuf.writeln(
+            '${_pad}if ($name == nullptr || $name->data == nullptr || $name->data->_data == nullptr) {');
+        _implBuf.writeln(
+            '${_pad}    throw DartStateError(string("unsupported native value"));');
+        _implBuf.writeln('${_pad}}');
+        _implBuf.writeln('${_pad}{');
+        _implBuf.writeln(
+            '${_pad}    auto& _d2cSt$index = $name->data->_data->_storage;');
+        _implBuf.writeln(
+            '${_pad}    _d2cBytes$index.resize(_d2cSt$index.size());');
+        _implBuf.writeln(
+            '${_pad}    for (size_t _d2cK = 0; _d2cK < _d2cSt$index.size(); ++_d2cK) {');
+        _implBuf.writeln(
+            '${_pad}        _d2cBytes$index[_d2cK] = static_cast<unsigned char>(_d2cSt$index[_d2cK] & 0xff);');
+        _implBuf.writeln('${_pad}    }');
+        _implBuf.writeln('${_pad}}');
+        _implBuf.writeln('${_pad}$slot.kind = D2C_KIND_BYTES;');
+        _implBuf.writeln(
+            '${_pad}$slot.count = static_cast<int32_t>(_d2cBytes$index.size());');
+        _implBuf.writeln(
+            '${_pad}$slot.ptr = _d2cBytes$index.empty() ? nullptr : static_cast<void*>(_d2cBytes$index.data());');
+        return;
+      case 'D2C_KIND_INT_ARRAY':
+      case 'D2C_KIND_DOUBLE_ARRAY':
+        _implBuf.writeln(
+            '${_pad}if ($name == nullptr || $name->_data == nullptr) {');
+        _implBuf.writeln(
+            '${_pad}    throw DartStateError(string("unsupported native value"));');
+        _implBuf.writeln('${_pad}}');
+        _implBuf.writeln('${_pad}$slot.kind = $kind;');
+        _implBuf.writeln(
+            '${_pad}$slot.count = static_cast<int32_t>($name->_data->_storage.size());');
+        _implBuf.writeln(
+            '${_pad}$slot.ptr = $name->_data->_storage.empty() ? nullptr : static_cast<void*>($name->_data->_storage.data());');
+        return;
+      case 'D2C_KIND_BOOL_ARRAY':
+        _implBuf.writeln(
+            '${_pad}if ($name == nullptr || $name->_data == nullptr) {');
+        _implBuf.writeln(
+            '${_pad}    throw DartStateError(string("unsupported native value"));');
+        _implBuf.writeln('${_pad}}');
+        _implBuf.writeln('${_pad}{');
+        _implBuf.writeln(
+            '${_pad}    auto& _d2cSt$index = $name->_data->_storage;');
+        _implBuf.writeln(
+            '${_pad}    _d2cBools$index.resize(_d2cSt$index.size());');
+        _implBuf.writeln(
+            '${_pad}    for (size_t _d2cK = 0; _d2cK < _d2cSt$index.size(); ++_d2cK) {');
+        _implBuf.writeln(
+            '${_pad}        _d2cBools$index[_d2cK] = _d2cSt$index[_d2cK] ? 1 : 0;');
+        _implBuf.writeln('${_pad}    }');
+        _implBuf.writeln('${_pad}}');
+        _implBuf.writeln('${_pad}$slot.kind = D2C_KIND_BOOL_ARRAY;');
+        _implBuf.writeln(
+            '${_pad}$slot.count = static_cast<int32_t>(_d2cBools$index.size());');
+        _implBuf.writeln(
+            '${_pad}$slot.ptr = _d2cBools$index.empty() ? nullptr : static_cast<void*>(_d2cBools$index.data());');
+        return;
+    }
+  }
+
+  void _emitNativeSlotReturn(String kind) {
+    if (kind == 'void') return;
+    if (kind == 'D2C_KIND_INT') {
+      _implBuf.writeln('${_pad}if (_d2cOut.kind != D2C_KIND_INT) {');
+      _implBuf.writeln(
+          '${_pad}    throw DartStateError(string("native result kind mismatch"));');
+      _implBuf.writeln('${_pad}}');
+      _implBuf.writeln('${_pad}return _d2cOut.i;');
+      return;
+    }
+    if (kind == 'D2C_KIND_DOUBLE') {
+      _implBuf.writeln('${_pad}if (_d2cOut.kind != D2C_KIND_DOUBLE) {');
+      _implBuf.writeln(
+          '${_pad}    throw DartStateError(string("native result kind mismatch"));');
+      _implBuf.writeln('${_pad}}');
+      _implBuf.writeln('${_pad}return _d2cOut.d;');
+      return;
+    }
+    if (kind == 'D2C_KIND_BOOL') {
+      _implBuf.writeln('${_pad}if (_d2cOut.kind != D2C_KIND_BOOL) {');
+      _implBuf.writeln(
+          '${_pad}    throw DartStateError(string("native result kind mismatch"));');
+      _implBuf.writeln('${_pad}}');
+      _implBuf.writeln('${_pad}return _d2cOut.i != 0;');
+      return;
+    }
+    if (kind == 'D2C_KIND_TEXT') {
+      _implBuf.writeln('${_pad}if (_d2cOut.kind != D2C_KIND_TEXT) {');
+      _implBuf.writeln(
+          '${_pad}    throw DartStateError(string("native result kind mismatch"));');
+      _implBuf.writeln('${_pad}}');
+      _implBuf.writeln(
+          '${_pad}if (_d2cOut.ptr == nullptr || _d2cOut.count <= 0) return string();');
+      _implBuf.writeln(
+          '${_pad}return string(static_cast<const char*>(_d2cOut.ptr), static_cast<size_t>(_d2cOut.count));');
+      return;
+    }
+    if (kind == 'D2C_KIND_BYTES') {
+      _emitNativeCopiedReturn(
+          'D2C_KIND_BYTES', 'unsigned char', 'List<int64_t>', 'static_cast<int64_t>(_d2cItem)',
+          wrapBytes: true);
+      return;
+    }
+    if (kind == 'D2C_KIND_INT_ARRAY') {
+      _emitNativeCopiedReturn(
+          'D2C_KIND_INT_ARRAY', 'int64_t', 'List<int64_t>', '_d2cItem');
+      return;
+    }
+    if (kind == 'D2C_KIND_DOUBLE_ARRAY') {
+      _emitNativeCopiedReturn(
+          'D2C_KIND_DOUBLE_ARRAY', 'double', 'List<double>', '_d2cItem');
+      return;
+    }
+    if (kind == 'D2C_KIND_BOOL_ARRAY') {
+      _emitNativeCopiedReturn(
+          'D2C_KIND_BOOL_ARRAY', 'unsigned char', 'List<bool>', '_d2cItem != 0');
+    }
+  }
+
+  void _emitNativeCopiedReturn(
+      String kind, String srcType, String listType, String pushed,
+      {bool wrapBytes = false}) {
+    _implBuf.writeln('${_pad}if (_d2cOut.kind != $kind) {');
+    _implBuf.writeln(
+        '${_pad}    throw DartStateError(string("native result kind mismatch"));');
+    _implBuf.writeln('${_pad}}');
+    _implBuf.writeln('${_pad}std::vector<$srcType> _d2cRet;');
+    _implBuf.writeln(
+        '${_pad}if (_d2cOut.ptr != nullptr && _d2cOut.count > 0) {');
+    _implBuf.writeln(
+        '${_pad}    const auto* _d2cSrc = static_cast<const $srcType*>(_d2cOut.ptr);');
+    _implBuf.writeln(
+        '${_pad}    _d2cRet.assign(_d2cSrc, _d2cSrc + _d2cOut.count);');
+    _implBuf.writeln('${_pad}}');
+    _implBuf.writeln(
+        '${_pad}auto* _d2cList = GC::allocateLocal(new $listType());');
+    _emitGcRootPin('_d2cList', _implBuf);
+    _implBuf.writeln('${_pad}for ($srcType _d2cItem : _d2cRet) {');
+    _implBuf.writeln(
+        '${_pad}    _d2cList->_data->_storage.push_back($pushed);');
+    _implBuf.writeln('${_pad}}');
+    if (wrapBytes) {
+      _implBuf.writeln(
+          '${_pad}auto* _d2cObj = GC::allocateLocal(new BytesValue());');
+      _emitGcRootPin('_d2cObj', _implBuf);
+      _implBuf.writeln('${_pad}return Bytes_new(_d2cObj, _d2cList);');
+    } else {
+      _implBuf.writeln('${_pad}return _d2cList;');
+    }
+  }
+
+  bool _extendsNativeLibrary(Class cls) {
+    Class? current = cls.superclass;
+    while (current != null) {
+      if (current.name == 'NativeLibrary' &&
+          current.enclosingLibrary.importUri.toString().endsWith('/native_library.dart')) {
+        return true;
+      }
+      current = current.superclass;
+    }
+    return false;
+  }
+
+  bool _isVmOnlyNativeProcedure(Procedure proc, Class? classNode) {
+    if (classNode == null) return false;
+    if (classNode.name != 'NativeLibrary') return false;
+    if (!classNode.enclosingLibrary.importUri.toString().endsWith('/native_library.dart')) {
+      return false;
+    }
+    final name = proc.name.text;
+    return name == 'noSuchMethod' || name == '_symbolText';
+  }
+
   void _emitCppMethod(String className, String structName, Procedure proc, {Class? classNode}) {
     // 保存并清除外部作用域的变量名映射（每个方法有独立作用域）
     final savedVarNameMappings = Map<String, String>.from(_variableNameMappings);
@@ -3390,7 +3729,19 @@ fi
     }
 
     // 函数体
-    if (func.body != null) {
+    final nativeForwarder = _emitNativeBindingForwarder(proc, classNode);
+    final vmOnlyNative =
+        !nativeForwarder && _isVmOnlyNativeProcedure(proc, classNode);
+    if (nativeForwarder) {
+      // 子类只声明了全局符号签名。C++ 按槽位直接调用。
+    } else if (vmOnlyNative) {
+      // 这些方法只在 Dart VM 上把签名转到 call。
+      if (proc.name.text == 'noSuchMethod') {
+        _implBuf.writeln('${_pad}return nullptr;');
+      } else {
+        _implBuf.writeln('${_pad}return string("");');
+      }
+    } else if (func.body != null) {
       // 对于 getter 函数，尝试检测简单的字段返回模式
       if (!isAsync && proc.isGetter && !proc.isStatic && classNode != null) {
         final bodyStr = _tryEmitGetterFieldReturn(func.body!, classNode);
@@ -3409,7 +3760,10 @@ fi
     } else if (isGenerator) {
       // sync*/async* 生成器：返回收集的结果列表
       _implBuf.writeln('${_pad}return _result;');
-    } else if (returnType != 'void' && (func.body == null || _isEmptyBody(func.body!))) {
+    } else if (!nativeForwarder &&
+        !vmOnlyNative &&
+        returnType != 'void' &&
+        (func.body == null || _isEmptyBody(func.body!))) {
       // 非 async 方法：如果函数体为空且返回类型不是 void，添加默认返回
       if (func.body == null && !proc.isGetter) {
         // 抽象方法（body == null）：抛出异常
@@ -3887,7 +4241,29 @@ fi
     _addForwardDecl('$fieldType& $accessorName()');
 
     if (field.initializer != null) {
+      String? savedMapKeyType, savedMapValueType, savedCollElemType;
+      final dartType = field.type;
+      if (dartType is InterfaceType) {
+        final clsName = dartType.classNode.name;
+        if (clsName == 'Map' && dartType.typeArguments.length >= 2) {
+          savedMapKeyType = _expectedMapKeyType;
+          savedMapValueType = _expectedMapValueType;
+          _expectedMapKeyType = _cppType(dartType.typeArguments[0]);
+          _expectedMapValueType = _cppType(dartType.typeArguments[1]);
+        } else if ((clsName == 'List' || clsName == 'Set') &&
+            dartType.typeArguments.isNotEmpty) {
+          savedCollElemType = _expectedCollectionElementType;
+          _expectedCollectionElementType = _cppType(dartType.typeArguments[0]);
+        }
+      }
       final value = _emitCppExpr(field.initializer!);
+      if (savedMapKeyType != null || savedMapValueType != null) {
+        _expectedMapKeyType = savedMapKeyType;
+        _expectedMapValueType = savedMapValueType;
+      }
+      if (savedCollElemType != null) {
+        _expectedCollectionElementType = savedCollElemType;
+      }
       final storageInit = fieldType.endsWith('*') && value != 'nullptr'
           ? 'GC::allocateGlobal($value)'
           : value;
@@ -13735,6 +14111,9 @@ fi
         case 'RegExp': return 'RegExp*';
         case 'StringBuffer': return 'StringBuffer*';
         case 'Function': return 'TypeFunction*';
+        case 'Invocation':
+        case 'Symbol':
+          return 'AnyGC*';
         case 'Comparable':
           // Comparable<T> 作为类型参数时，使用 AnyGC* 代替（C++ 没有接口约束）
           return 'AnyGC*';

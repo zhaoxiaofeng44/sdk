@@ -19,6 +19,8 @@ const List<String> _testCases = [
   'runtime_gap_test',
   'multi_iface_test',
   'exception_semantics_test',
+  'native_library_test',
+  'native_library_cases_test',
 ];
 
 class _TestResult {

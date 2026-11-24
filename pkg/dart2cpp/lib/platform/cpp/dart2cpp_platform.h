@@ -12,6 +12,7 @@
 // ⇄ epoch 换算、本地时区分解、墙钟时钟源等），一律经本节静态方法转发。
 // 移植到新目标（Windows / WASM / 嵌入式 / 无 stdout 环境）时，
 // 只需替换 dart2cpp_platform.cpp 的实现，其余代码与生成代码零改动。
+// 动态库加载不在这里：它依赖 string / List，实现见 dart2cpp_native。
 
 /// 平台时间能力
 struct PlatformTime {

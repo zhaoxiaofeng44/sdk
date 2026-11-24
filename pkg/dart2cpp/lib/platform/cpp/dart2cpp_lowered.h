@@ -25,6 +25,7 @@
 //   dart2cpp_string_ops.h  — 10-11. 辅助函数 dart_is / _toStr / dart_str + string_* 方法辅助
 //   dart2cpp_datetime.h    — 12. Duration / DateTime / RegExp 包装
 //   dart2cpp_helpers.h     — 13-15. 集合辅助 / StreamValue / 表达式辅助
+//   dart2cpp_native.h      — 16. 对外库扩展 dart2cppHost* / 宿主登记
 // ============================================================================
 
 #ifndef DART2CPP_LOWERED_H
@@ -70,5 +71,6 @@
 #include "dart2cpp_string_ops.h"
 #include "dart2cpp_datetime.h"
 #include "dart2cpp_helpers.h"
+#include "dart2cpp_native.h"
 
 #endif // DART2CPP_LOWERED_H

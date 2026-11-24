@@ -91,7 +91,7 @@ if (( need )); then
             -Wl,-install_name,"$shared"
     else
         # shellcheck disable=SC2086
-        "$compiler" -shared -std=c++17 ${CXXFLAGS:-} "${objects[@]}" -o "$tmp_shared" \
+        "$compiler" -shared -std=c++17 ${CXXFLAGS:-} "${objects[@]}" -ldl -o "$tmp_shared" \
             -Wl,-soname,"$shared_name"
     fi
     mv -f -- "$tmp_archive" "$archive"

@@ -50,6 +50,7 @@ RT_CPP=(
     lib/platform/cpp/dart2cpp_print.cpp
     lib/platform/cpp/dart2cpp_string_ops.cpp
     lib/platform/cpp/dart2cpp_datetime.cpp
+    lib/platform/cpp/dart2cpp_native.cpp
 )
 
 W3_SRC=third_party/wasm3/source
