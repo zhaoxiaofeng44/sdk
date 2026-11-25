@@ -23,6 +23,22 @@ const List<String> _testCases = [
   'native_library_cases_test',
 ];
 
+/// GNU 扩展（语句表达式、__auto_type）是设计上接受的，其余警告关掉；
+/// 这几类在 GCC 14+ 是硬错误或未定义行为，必须保持为 0。
+const List<String> _cStrictFlags = [
+  '-Wno-everything',
+  '-Werror=incompatible-pointer-types',
+  '-Werror=int-conversion',
+  '-Werror=implicit-function-declaration',
+  '-Werror=return-type',
+  '-Werror=uninitialized',
+];
+
+const List<String> _cxxStrictFlags = [
+  '-Wno-everything',
+  '-Werror=return-type',
+];
+
 class _TestResult {
   final String name;
   final bool kernelCompileOk;
@@ -97,25 +113,36 @@ Future<_TestResult> runOneTest(String baseName, String scriptDir) async {
     final cppSource = emitCppFromComponent(component);
     if (cppSource.isNotEmpty) {
       cppGenerateOk = true;
-      print('  ✅ C++ 生成成功 (${cppSource.length} 字符)');
+      print('  ✅ C 生成成功 (${cppSource.length} 字符)');
 
       final cppDir = 'cpp_output';
       Directory(cppDir).createSync(recursive: true);
-      final cppFile = '$cppDir/${baseName}_verify.cpp';
+      final cppFile = '$cppDir/${baseName}_verify.c';
       File(cppFile).writeAsStringSync(cppSource);
-      print('  📄 C++ 产物: $cppFile');
+      print('  📄 C 产物: $cppFile');
 
       final cppResult = await Process.run(
-        'g++',
-        ['-std=c++17', '-c', cppFile, '-o', '/dev/null', '-I', 'lib/platform/cpp', '-Wno-everything'],
+        'clang',
+        ['-std=c11', '-c', cppFile, '-o', '/dev/null', '-I', 'lib/platform/c', ..._cStrictFlags],
       );
 
       if (cppResult.exitCode == 0) {
-        cppCompileOk = true;
-        print('  ✅ C++ 编译成功');
+        print('  ✅ C 编译成功');
+        final cxxResult = await Process.run(
+          'clang++',
+          ['-std=c++20', '-x', 'c++', '-c', cppFile, '-o', '/dev/null', '-I', 'lib/platform/c', ..._cxxStrictFlags],
+        );
+        if (cxxResult.exitCode == 0) {
+          cppCompileOk = true;
+          print('  ✅ C++ 编译成功');
+        } else {
+          final stderr = (cxxResult.stderr as String).split('\n').take(8).join('\n     ');
+          print('  ❌ C++ 编译失败');
+          print('     $stderr');
+        }
       } else {
-        final stderr = (cppResult.stderr as String).split('\n').take(5).join('\n     ');
-        print('  ❌ C++ 编译失败');
+        final stderr = (cppResult.stderr as String).split('\n').take(8).join('\n     ');
+        print('  ❌ C 编译失败');
         print('     $stderr');
       }
     } else {
@@ -172,12 +199,12 @@ Future<void> main(List<String> args) async {
   }
 
   print('\n${'─' * 60}');
-  print('C++ 通过: ${passed.length} / ${results.length}    失败: ${failed.length}');
+  print('通过: ${passed.length} / ${results.length}    失败: ${failed.length}');
 
   final cppGenOk = results.where((r) => r.cppGenerateOk).length;
   final cppCompOk = results.where((r) => r.cppCompileOk).length;
-  print('C++ 生成: $cppGenOk / ${results.length}');
-  print('C++ 编译: $cppCompOk / ${results.length}');
+  print('生成: $cppGenOk / ${results.length}');
+  print('C 与 C++ 都能编译: $cppCompOk / ${results.length}');
 
   if (failed.isNotEmpty) {
     exit(1);
@@ -187,6 +214,6 @@ Future<void> main(List<String> args) async {
 String _failStage(_TestResult r) {
   if (!r.kernelCompileOk) return 'Kernel编译失败';
   if (!r.cppGenerateOk) return 'C++生成失败';
-  if (!r.cppCompileOk) return 'C++编译失败';
+  if (!r.cppCompileOk) return 'C 或 C++ 编译失败';
   return '';
 }

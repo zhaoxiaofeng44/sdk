@@ -2,12 +2,14 @@
 
 /// C++ 生成器：将 Dart 源码编译为 C++
 ///
-/// 用法: dart tool/convert_dual.dart <source.dart> <output_dir> [--single]
+/// 用法: dart tool/convert_dual.dart <source.dart> <output_dir> [--single] [--lang=cpp]
 /// 示例: dart tool/convert_dual.dart sample/src/hello.dart sample/output
+///       dart tool/convert_dual.dart sample/src/hello.dart sample/output --lang=c
 ///
 /// 默认多文件模式：入口文件 import 的每个本地文件 / package: 库各生成一个
 /// .cpp，外加共享声明头文件 <program>.h 与构建脚本 build.sh。
 /// --single：退化为旧版单 .cpp 输出（<output_dir>/<basename>.cpp）。
+/// 默认生成 C11（lib/platform/c/dart2c.h）。--lang=cpp 退回 C++ 运行时。
 
 import 'dart:io';
 import 'package:kernel/kernel.dart' as k;
@@ -18,7 +20,10 @@ void _removeGeneratedMultifileArtifacts(Directory dir) {
   for (final entity in dir.listSync()) {
     if (entity is! File) continue;
     final name = entity.uri.pathSegments.last;
-    if (name != 'build.sh' && !name.endsWith('.cpp') && !name.endsWith('.h')) {
+    if (name != 'build.sh' &&
+        !name.endsWith('.cpp') &&
+        !name.endsWith('.c') &&
+        !name.endsWith('.h')) {
       continue;
     }
     final length = entity.lengthSync();
@@ -37,6 +42,8 @@ void _removeGeneratedMultifileArtifacts(Directory dir) {
 
 void main(List<String> args) {
   final singleFile = args.contains('--single');
+  final emitCpp = args.contains('--lang=cpp');
+  final emitC = !emitCpp;
   // --packages=<file>：透传给 kernel 编译，用于解析 package: 导入
   String? packagesFile;
   for (final a in args) {
@@ -47,7 +54,7 @@ void main(List<String> args) {
 
   if (positional.length != 2) {
     stderr.writeln(
-        '用法: dart tool/convert_dual.dart <source.dart> <output_dir> [--single] [--packages=<package_config.json>]');
+        '用法: dart tool/convert_dual.dart <source.dart> <output_dir> [--single] [--lang=cpp] [--packages=<package_config.json>]');
     exit(1);
   }
 
@@ -99,24 +106,32 @@ void main(List<String> args) {
 
   // 运行时头文件目录（相对本工具所在 pkg 根）
   final pkgRoot = File(Platform.script.toFilePath()).parent.parent.path;
-  final runtimeDir = '$pkgRoot/lib/platform/cpp';
+  final runtimeDir =
+      emitC ? '$pkgRoot/lib/platform/c' : '$pkgRoot/lib/platform/cpp';
 
   if (singleFile) {
-    print('⚙️  生成 C++（单文件模式）...');
+    print(emitC ? '⚙️  生成 C（单文件模式）...' : '⚙️  生成 C++（单文件模式）...');
     _removeGeneratedMultifileArtifacts(dir);
-    final cppSource = emitCppFromComponent(component);
-    final cppOutputPath = '$outDir/${basename}.cpp';
-    File(cppOutputPath).writeAsStringSync(cppSource);
-    print('✅ C++: $cppOutputPath '
-        '(${cppSource.length} 字符, ${cppSource.split('\n').length} 行)');
+    final source = emitCppFromComponent(component, c: emitC);
+    final ext = emitC ? 'c' : 'cpp';
+    final outputPath = '$outDir/$basename.$ext';
+    File(outputPath).writeAsStringSync(source);
+    print('✅ ${emitC ? 'C' : 'C++'}: $outputPath '
+        '(${source.length} 字符, ${source.split('\n').length} 行)');
+    if (emitC) {
+      final pkgRoot = File(Platform.script.toFilePath()).parent.parent.path;
+      print('编译运行: clang -std=c11 -I $pkgRoot/lib/platform/c '
+          '$outputPath $pkgRoot/lib/platform/c/dart2c.c -o $outDir/$basename && $outDir/$basename');
+    }
     return;
   }
 
-  print('⚙️  生成 C++（多文件模式）...');
+  print(emitC ? '⚙️  生成 C（多文件模式）...' : '⚙️  生成 C++（多文件模式）...');
   final result = emitCppFilesFromComponent(
     component,
     outDir,
     runtimeIncludeDir: runtimeDir,
+    c: emitC,
   );
   print('✅ 头文件: ${result.headerPath}');
   for (final cpp in result.cppPaths) {

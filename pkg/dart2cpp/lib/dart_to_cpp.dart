@@ -13,6 +13,7 @@
 export 'restorer/dart_restorer.dart'
     show
         emitCppFromComponent,
+        emitCFromComponent,
         emitCppFilesFromComponent,
         CppEmitter,
         CppEmissionResult;

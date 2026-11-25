@@ -5,6 +5,7 @@ import 'package:kernel/ast.dart';
 import 'package:kernel/visitor.dart';
 
 part 'cpp_emitter.dart';
+part 'c_lower.dart';
 
 // ============================================================================
 // 公共 API
