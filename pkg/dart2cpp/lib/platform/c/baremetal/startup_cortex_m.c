@@ -13,7 +13,10 @@ D2C_NORETURN void reset_handler(void);
 void reset_handler(void) {
     memcpy(__data_start__, __data_load__, (size_t)(__data_end__ - __data_start__));
     memset(__bss_start__, 0, (size_t)(__bss_end__ - __bss_start__));
-    d2c_platform_exit(main());
+    int rc = main();
+    /* 裸机没有 atexit：退出前显式排水（微任务/定时器队列） */
+    d2c_async_drain();
+    d2c_platform_exit(rc);
 }
 
 static void fault_handler(void) {

@@ -1,64 +1,68 @@
 # Dart2Cpp Project
 
-This project implements a Dart-to-C++ compiler that lowers Dart Kernel AST into procedural C++ with OOP lowering transformations.
+This project implements a Dart-to-C11 compiler that lowers Dart Kernel AST into procedural C with OOP lowering transformations.
 
 ## Project Structure
 
 ```
 lib/
-├── dart_to_cpp.dart                    # Public API: emitCppFromComponent / CppEmitter
+├── dart_to_cpp.dart          # Public API re-exports
 ├── restorer/
-│   ├── dart_restorer.dart              # Analyzer: class hierarchy, vtables, closure envs,
-│   │                                   #   generic specialization collection
-│   └── cpp_emitter.dart                # C++ code emitter
+│   ├── dart_restorer.dart    # Analyzer: class hierarchy, vtables, closure envs,
+│   │                         # generic specialization collection
+│   ├── cpp_emitter.dart      # C11 code emitter (Kernel AST visitors → C)
+│   └── c_lower.dart          # Semantic/ABI normalization passes
 └── platform/
-    └── cpp/
-        └── dart2cpp_lowered.h          # C++ runtime: GC, ClassInfo vtable, TypeFunction,
-                                        #   Box types, static collections, Promise/scheduler
+    └── c/
+        ├── dart2c.c          # Runtime unity translation unit
+        ├── dart2c.h          # Runtime public header
+        ├── build_runtime.sh  # Shared runtime build (static + shared lib)
+        └── src/              # Runtime modules: platform, gc, collections,
+                              # string, async, native
 
-test/                                   # Test suite (10 cases) + GC/leak verification
-tool/                                   # Development utilities
-sample/                                 # Conversion pipeline examples
-docs/                                   # GC and leak analysis reports
+test/                          # Test suite (14 cases) + GC/leak verification
+tool/                          # Development utilities
+sample/                        # Conversion pipeline examples
 ```
 
 ## Core Functionality
 
-The pipeline: Dart source → `dart compile kernel` → Kernel AST → C++ source, with special handling for:
+The pipeline: Dart source → `dart compile kernel` → Kernel AST → C11 source, with special handling for:
 
 ### OOP Lowering
 - Class methods become static free functions taking an explicit `this` pointer
 - Virtual method dispatch via `ClassInfo` vtable (typed function pointers)
-- Closure environment generation for captured variables
+- Closure environment structs for captured variables
 - Box types for mutable value captures
 
 ### Key Transformations
 
 1. **Class Methods → Static Functions**
-   ```cpp
-   // Dart:  class Dog { void speak() { print("Woof!"); } }
-   void Dog_speak(AnyGC this_);
-   ```
+ ```c
+ // Dart: class Dog { void speak() { print("Woof!"); } }
+ void Dog_speak(DogValue* this_);
+ ```
 
 2. **Virtual Dispatch via ClassInfo**
-   ```cpp
-   // Dart:  animal.speak();
-   animal->classInfo()->speak(animal);
-   ```
+ ```c
+ // Dart: animal.speak();
+ ((const AnimalClassInfo*)D2C_CI(animal))->speak(animal);
+ ```
 
-3. **Closure Environment Classes**
-   - Automatically generates `ClosureEnv_N` classes for closures with captures
-   - Handles variable boxing for mutable value type captures
-   - Preserves reference semantics across closure boundaries
+3. **Closure Environment Structs**
+ - Automatically generates `ClosureEnv_N` structs for closures with captures
+ - Handles variable boxing for mutable value type captures
+ - Preserves reference semantics across closure boundaries
 
 4. **Type Mapping**
-   - Collections: `List` → `List`, `Map` → `Map`, `Set` → `Set`
-   - Futures: `Future<T>` → `Promise<T>`
-   - Primitives: `int` → `int64_t`, `double` → `double`, `String` → `std::string` wrapper
+ - Collections: `List` → `DList`, `Map` → `Map`, `Set` → `Set`
+ - Futures: `Future<T>` → `Promise`
+ - Primitives: `int` → `int64_t`, `double` → `double`, `String` → `String` wrapper
+ - Generic type parameters erased to `DVal` (tagged union) + `_d2c_tn` runtime type names
 
 5. **Async/await → State Machine Coroutines**
-   - `AsyncStateMachine` subclasses + `Promise<T>` + `GlobalScheduler`
-   - Cooperative scheduling driven by `sm_await`
+ - `AsyncStateMachine` structs + `Promise` + scheduler
+ - Cooperative scheduling driven by `sm_await`
 
 ## Architecture Highlights
 
@@ -66,29 +70,38 @@ The pipeline: Dart source → `dart compile kernel` → Kernel AST → C++ sourc
 - Single-pass emission driven by pre-collected class metadata
   (`_ClassInfoCollector`: hierarchy, vtables, closure envs, generic specializations)
 - Generic method calls are specialized at each call site; vptr keys carry type suffixes
+- The emitter directly produces C11 — `c_lower.dart` only runs the few
+  semantic/ABI passes that still matter (trace with `D2C_TRACE_PASSES=1`)
 
-### Runtime (dart2cpp_lowered.h)
-- Mark-and-sweep GC with root registration (`GC::allocateGlobal`) and
+### Runtime (lib/platform/c/)
+- Mark-and-sweep GC with root registration (`gc_allocate_global`) and
   automatic threshold-triggered collection
-- Conservative stack scanning in `collect()`
+- Conservative stack scanning in `gc_collect`
+- Exceptions via `DExFrame` setjmp/longjmp frames
 
 ## Testing
 
-All 10 test cases pass: Kernel compile → C++ generation → C++ compilation:
+All 14 test cases pass: Kernel compile → C generation → strict C11 compilation:
 
 ```bash
 dart test/run_all_restorer_tests.dart
 ```
 
-Runtime verification (compile & run generated programs, GC/leak checks):
+Runtime verification (compile & run generated programs under ASan/UBSan,
+output diffed against `dart run`):
 
 ```bash
-./run_all_cpp_tests.sh        # behavior regression
-./test/run_gc_leak_tests.sh   # GC semantics, UAF, exit-time leak measurement (ASan/LSan)
+./test/run_all_c_tests.sh
 ```
 
-Multi-file / multi-package emission (per-library `.cpp` + shared header, runtime
-output diffed against `dart run`):
+GC/leak verification (exit-time residual measurement + ASan):
+
+```bash
+./test/run_gc_leak_tests.sh
+```
+
+Multi-file / multi-package emission (per-library `.c` + shared header, runtime
+output diffed against `dart run`, incremental build regression):
 
 ```bash
 dart test/run_multifile_tests.dart
@@ -108,7 +121,7 @@ Test coverage includes:
 ## Multi-file / Multi-package Emission
 
 `emitCppFilesFromComponent(component, outDir, {runtimeIncludeDir, programName})`
-emits one `.cpp` per user library (local and `package:`; `dart:` stays
+emits one `.c` per user library (local and `package:`; `dart:` stays
 runtime-provided), a shared `<program>.h`, and a `build.sh`. Key mechanisms:
 
 - **Cross-library rename disambiguation** — colliding class / top-level names are
@@ -116,24 +129,26 @@ runtime-provided), a shared `<program>.h`, and a `build.sh`. Key mechanisms:
   is never renamed); no collision keeps original names.
 - **Global topological class order** — superclass and interfaces precede
   implementors across all libraries.
-- **ODR-safe shared header** — non-template `_classInfo` / `make_*` / `InheritNode`
-  / adapters / enum instances are `inline`; class statics get `extern` decls.
-- **Order-independent static init** — a subclass ClassInfo builds its base subobject
+- **Single-definition shared header** — header definitions use `static` (internal
+  linkage); type identity relies on `typeId` integers, not addresses.
+- **Order-independent static init** — subclass ClassInfo builds its base subobject
   by calling the base `make_*ClassInfo()` (pure) and links `inherits` to the base
   chain head address, so initialization never depends on another TU's statics.
-- **Template class implementations go into the shared header** so any TU can
-  instantiate them (cross-library generics).
+- **Incremental build** — content-fingerprint (cksum) based rebuild in `build.sh`
+  + shared `build_runtime.sh`; compiler/header/source changes trigger precise
+  recompilation.
 
 ## Development Tools
 
-- `dart tool/convert_dual.dart <src.dart> <out_dir> [--single] [--packages=<pc>]` — convert Dart to C++ (default: multi-file)
-- `dart tool/test_cpp_compilation.dart [test_name]` — generate + compile verification
-- `dart tool/gen_cpp.dart [test_name]` — generate C++ to /tmp for inspection
+- `dart tool/convert_dual.dart <src.dart> <out_dir> [--single] [--packages=<pc>]` — convert Dart to C (default: multi-file)
+- `dart tool/gen_cpp.dart [test_name]` — generate C to /tmp for inspection
 - `dart tool/inspect_kernel.dart <dill> <class>` — inspect Kernel AST
 
 ### Environment Variables
 - `DART_SDK_BIN` — Override dart executable path (used by tools)
 - `DART_SDK_ROOT` — Override SDK root for platform dill resolution
+- `D2C_DUMP_PRELOWER` — Dump pre-lowering C for debugging
+- `D2C_TRACE_PASSES` — Trace which c_lower passes mutate the output
 
 ## Dependencies
 

@@ -91,7 +91,7 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
   CppEmissionResult emitted;
   try {
     emitted = emitCppFilesFromComponent(component, outDir,
-        runtimeIncludeDir: '$pkgRoot/lib/platform/cpp', programName: c.name);
+        runtimeIncludeDir: '$pkgRoot/lib/platform/c', programName: c.name);
   } catch (e, st) {
     print('  ❌ C++ 生成异常: $e\n$st');
     return false;
@@ -203,7 +203,7 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
 
   try {
     final runtime = Directory("${artifacts.path}/runtime's copy")..createSync();
-    final originalRuntime = Directory('$pkgRoot/lib/platform/cpp');
+    final originalRuntime = Directory('$pkgRoot/lib/platform/c');
     for (final file
         in originalRuntime.listSync(recursive: true).whereType<File>()) {
       final rel = file.path.substring(originalRuntime.path.length + 1);
@@ -214,12 +214,12 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
       file.copySync(target.path);
     }
     final compilerLookup =
-        await Process.run('bash', ['-c', 'command -v clang++']);
-    check(compilerLookup.exitCode == 0, '找不到 clang++');
+        await Process.run('bash', ['-c', 'command -v clang']);
+    check(compilerLookup.exitCode == 0, '找不到 clang');
     final compilerPath = (compilerLookup.stdout as String).trim();
     final compilerDir = Directory("${artifacts.path}/tool chain's")
       ..createSync();
-    var cxx = '${compilerDir.path}/clang++';
+    var cxx = '${compilerDir.path}/clang';
     Link(cxx).createSync(compilerPath);
 
     final source = '$pkgRoot/test/multifile/basic/entry.dart';
@@ -244,7 +244,7 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
     final runtimes = runtime
         .listSync()
         .whereType<File>()
-        .where((f) => f.path.endsWith('.cpp'))
+        .where((f) => f.path.endsWith('.c'))
         .map((f) => f.path)
         .toSet();
     final all = {...runtimes, ...users};
@@ -266,7 +266,7 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
       final binaryBefore = mtimes([binary]);
       final timer = Stopwatch()..start();
       final result = await Process.run('bash', [script],
-          workingDirectory: out.path, environment: {'CXX': cxx});
+          workingDirectory: out.path, environment: {'CC': cxx});
       timer.stop();
       check(result.exitCode != -9 && result.exitCode != 137,
           '$label 被 SIGKILL 中止，不继续测试');
@@ -331,7 +331,7 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
     File(emitted.headerPath)
         .writeAsStringSync('\n// shared header edit\n', mode: FileMode.append);
     await build('shared header (runtime cached)', users);
-    File('${runtime.path}/dart2cpp_lowered.h')
+    File('${runtime.path}/dart2c.h')
         .writeAsStringSync('\n// runtime header edit\n', mode: FileMode.append);
     await build('runtime header', all);
     final runtimeFile = File(runtimes.first);
@@ -341,7 +341,7 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
 
     final alternate = Directory("${artifacts.path}/alternate compiler's")
       ..createSync();
-    cxx = '${alternate.path}/clang++';
+    cxx = '${alternate.path}/clang';
     Link(cxx).createSync(compilerPath);
     await build('compiler change', all);
     await build('compiler hot', {}, link: false);
@@ -349,8 +349,8 @@ Future<bool> _runIncrementalBuild(String pkgRoot, String dartExe) async {
     // 业务 build.sh 的内容只进入用户对象指纹；运行库由 build_runtime.sh 自己的指纹覆盖。
     await build('script change', users);
 
-    final extra = File("${runtime.path}/extra runtime's.cpp");
-    extra.writeAsStringSync('int incremental_build_probe() { return 1; }\n');
+    final extra = File("${runtime.path}/extra runtime's.c");
+    extra.writeAsStringSync('int incremental_build_probe(void) { return 1; }\n');
     await build('add runtime source', {extra.path});
     extra.deleteSync();
     await build('remove runtime source', {});

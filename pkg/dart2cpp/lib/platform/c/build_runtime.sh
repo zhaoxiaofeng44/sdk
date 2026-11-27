@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
 # 把本目录的运行时实现打成一份库，供多个业务程序链接。
 # 产物写到 OUT_DIR（默认 <本目录>/.dart2cpp_runtime）：
-#   libdart2cpp_runtime.a                 静态库（ASan / wasm / 全静态链接）
-#   libdart2cpp_runtime.dylib 或 .so      共享库（同一进程里的多个业务共用一份状态）
-# 环境变量：CXX、CXXFLAGS、OUT_DIR。
-# 增量规则与业务 build.sh 相同：编译器、本脚本、头文件或某个 .cpp 变化才重编。
+#   libdart2c_runtime.a                 静态库（ASan / wasm / 全静态链接）
+#   libdart2c_runtime.dylib 或 .so      共享库（同一进程里的多个业务共用一份状态）
+# 环境变量：CC、CFLAGS、OUT_DIR。
+# 增量规则与业务 build.sh 相同：编译器、本脚本、头文件或某个 .c 变化才重编。
 set -e
 runtime_dir="$(cd "$(dirname "$0")" && pwd)"
 out_dir="${OUT_DIR:-$runtime_dir/.dart2cpp_runtime}"
 mkdir -p "$out_dir"
-compiler="$(command -v "${CXX:-clang++}")"
+compiler="$(command -v "${CC:-clang}")"
 version="$("$compiler" --version)"
 case "$(uname -s)" in
-    Darwin) shared_name=libdart2cpp_runtime.dylib ;;
-    *) shared_name=libdart2cpp_runtime.so ;;
+    Darwin) shared_name=libdart2c_runtime.dylib ;;
+    *) shared_name=libdart2c_runtime.so ;;
 esac
 shared="$out_dir/$shared_name"
-archive="$out_dir/libdart2cpp_runtime.a"
+archive="$out_dir/libdart2c_runtime.a"
 
 shopt -s nullglob
-sources=("$runtime_dir"/*.cpp)
+sources=("$runtime_dir"/*.c)
 headers=("$runtime_dir"/*.h)
 tmp="$out_dir/tmp.$$"
 tmp_archive="$out_dir/tmp.a.$$"
@@ -27,7 +27,7 @@ tmp_shared="$out_dir/tmp.shared.$$"
 trap 'rm -f -- "$tmp" "$tmp_archive" "$tmp_shared"' EXIT
 
 compiler_stamp="$out_dir/compiler.stamp"
-printf '%s\n' "$compiler" "$version" "${CXXFLAGS:-}" > "$tmp"
+printf '%s\n' "$compiler" "$version" "${CFLAGS:-}" > "$tmp"
 force=0
 if [[ ! -f "$compiler_stamp" || "$compiler" -nt "$compiler_stamp" ]] || ! cmp -s "$tmp" "$compiler_stamp"; then
     mv -f -- "$tmp" "$compiler_stamp"
@@ -55,7 +55,7 @@ for source in "${sources[@]}"; do
     fi
     if (( rebuild )); then
         printf 'Compiling %s\n' "$source"
-        if ! "$compiler" -std=c++17 -fPIC ${CXXFLAGS:-} -I "$runtime_dir" -c "$source" -o "$tmp"; then
+        if ! "$compiler" -std=c11 -fPIC ${CFLAGS:-} -I "$runtime_dir" -c "$source" -o "$tmp"; then
             rm -f -- "$tmp"
             exit 1
         fi
@@ -87,11 +87,11 @@ if (( need )); then
     ar rcs "$tmp_archive" "${objects[@]}"
     if [[ "$(uname -s)" == Darwin ]]; then
         # shellcheck disable=SC2086
-        "$compiler" -dynamiclib -std=c++17 ${CXXFLAGS:-} "${objects[@]}" -o "$tmp_shared" \
+        "$compiler" -dynamiclib -std=c11 ${CFLAGS:-} "${objects[@]}" -o "$tmp_shared" \
             -Wl,-install_name,"$shared"
     else
         # shellcheck disable=SC2086
-        "$compiler" -shared -std=c++17 ${CXXFLAGS:-} "${objects[@]}" -ldl -o "$tmp_shared" \
+        "$compiler" -shared -std=c11 ${CFLAGS:-} "${objects[@]}" -ldl -o "$tmp_shared" \
             -Wl,-soname,"$shared_name"
     fi
     mv -f -- "$tmp_archive" "$archive"

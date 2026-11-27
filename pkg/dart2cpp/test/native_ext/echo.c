@@ -1,4 +1,4 @@
-#include "dart2cpp_native_abi.h"
+#include "dart2cpp_native_abi.h" /* C 运行库内（与 C++ 版布局一致） */
 
 /* 第二个库，用来确认不同库名不会串符号。 */
 

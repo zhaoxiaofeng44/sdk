@@ -1,4 +1,4 @@
-#include "dart2cpp_native_abi.h"
+#include "dart2cpp_native_abi.h" /* C 运行库内（与 C++ 版布局一致） */
 
 /* 全局函数。只导出这些符号，没有类方法。 */
 

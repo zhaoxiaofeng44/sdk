@@ -45,6 +45,9 @@ generated/
 cpp_output/
 sample/output/
 
+# Test binaries previously linked into the package root
+/*_test
+
 # Debug symbols and test binaries
 *.dSYM/
 *_asan

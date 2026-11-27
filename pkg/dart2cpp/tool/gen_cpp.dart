@@ -18,6 +18,6 @@ void main(List<String> args) async {
   }
   final component = loadComponentFromBinary(dillPath);
   final cpp = emitCppFromComponent(component);
-  File('/tmp/${testName}_verify.cpp').writeAsStringSync(cpp);
-  print('Written ${cpp.length} chars to /tmp/${testName}_verify.cpp');
+  File('/tmp/${testName}_verify.c').writeAsStringSync(cpp);
+  print('Written ${cpp.length} chars to /tmp/${testName}_verify.c');
 }
