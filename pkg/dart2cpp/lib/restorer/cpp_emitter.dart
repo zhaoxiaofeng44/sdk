@@ -213,6 +213,7 @@ class CppEmitter {
 
   /// 当前类名
   String _currentClassName = '';
+  bool _cHasThis = false;
 
   /// 当前作用域内的模板类型参数名称（用于判断 static_cast 是否可用）
   Set<String> _inScopeTypeParams = {};
@@ -744,7 +745,8 @@ fi
         }
       }
       for (final proc in lib.procedures) {
-        if (_runtimeFunctionNames.contains(proc.name.text)) {
+        if (_runtimeFunctionNames.contains(proc.name.text) ||
+            (emitC && proc.name.text == 'print')) {
           proc.name = Name('user_${proc.name.text}', proc.name.library ?? lib);
         }
       }
@@ -1639,6 +1641,7 @@ fi
           _asyncInnerType = _extractPromiseInnerType(funcNode.returnType);
         }
         _currentClassName = className;
+        _cHasThis = true;
         _currentReturnType = returnType;
         _inScopeTypeParams = clsTypeParams.map((tp) => tp.name ?? 'T').toSet();
 
@@ -1683,6 +1686,7 @@ fi
           ..clear()
           ..addAll(savedDeclaredVariables);
         _currentClassName = savedClassName;
+        _cHasThis = false;
         _currentReturnType = savedReturnType;
         _isAsyncFunction = savedAsync;
         _asyncInnerType = savedAsyncInnerType;
@@ -1892,6 +1896,7 @@ fi
           params.add('$paramType $paramName');
         }
       }
+      _cAddTypeNameParams(params, cls);
 
       final fwdDecl = templateDecl.isNotEmpty
           ? '$templateDecl $structName$templateArgs* $funcName(${params.join(', ')})'
@@ -3428,6 +3433,7 @@ fi
     // 设置当前类名（供 _emitCppInitializer 使用）
     final savedClassName = _currentClassName;
     _currentClassName = className;
+    _cHasThis = true;
 
     // 检查是否是模板类
     final typeParams = classNode?.typeParameters ?? [];
@@ -3455,6 +3461,7 @@ fi
       final paramName = _cleanName(param.name ?? 'p${params.length}');
       params.add('$paramType $paramName');  // 不添加默认值
     }
+    _cAddTypeNameParams(params, classNode);
 
     // 返回类型
     final returnType = '$structName$templateArgs*';
@@ -3465,6 +3472,11 @@ fi
     }
     _implBuf.writeln('$returnType $funcName(${params.join(', ')}) {');
     _indent = 1;
+
+    if (emitC && typeParams.isNotEmpty) {
+      final names = [for (var i = 0; i < typeParams.length; i++) '_d2c_tn$i'];
+      _implBuf.writeln('${_pad}d2c_set_type_names((AnyGC*)this_, ${typeParams.length}, (const char*[]){${names.join(', ')}});');
+    }
 
     // 处理初始化器（含 super 构造函数调用）
     if (ctor.initializers.isNotEmpty) {
@@ -3560,6 +3572,7 @@ fi
     _implBuf.writeln('}\n');
     _indent = 0;
     _currentClassName = savedClassName;
+    _cHasThis = false;
     _inScopeTypeParams = savedInScopeTypeParams;
 
     // 恢复外部作用域的变量名映射和类型映射
@@ -3607,6 +3620,11 @@ fi
       final owner = _cleanName(init.target.enclosingClass.name);
       final ctor = init.target.name.text.isEmpty ? 'new' : 'new_${_cleanName(init.target.name.text)}';
       final args = _cCtorArgs(init.target.function, init.arguments);
+      if (emitC) {
+        for (var i = 0; i < init.target.enclosingClass.typeParameters.length; i++) {
+          args.add('_d2c_tn$i');
+        }
+      }
       _implBuf.writeln('$_pad${owner}_$ctor(this_${args.isEmpty ? '' : ', ${args.join(', ')}'});');
       return;
     }
@@ -3669,6 +3687,22 @@ fi
             } else {
               superArgs.add(_cppDefaultValue(ty));
             }
+          }
+        }
+        if (emitC) {
+          final parent = _classNodes[realSuperName];
+          final clsNode = _classNodes[_currentClassName];
+          if (parent != null && parent.typeParameters.isNotEmpty) {
+            var typeArgs = const <DartType>[];
+            final st = clsNode?.supertype;
+            if (st != null && st.classNode.name == realSuperName) {
+              typeArgs = st.typeArguments;
+            } else if (clsNode?.mixedInType?.classNode.name == realSuperName) {
+              typeArgs = clsNode!.mixedInType!.typeArguments;
+            } else if (st != null && st.typeArguments.length == parent.typeParameters.length) {
+              typeArgs = st.typeArguments;
+            }
+            superArgs.addAll(_cTypeNameArgs(parent, typeArgs, ctorParam: true));
           }
         }
         final args = superArgs.join(', ');
@@ -4004,7 +4038,7 @@ fi
           '${_pad}    for (int32_t _d2cI = 0; _d2cI < _d2cOut.count; ++_d2cI) {');
       _implBuf.writeln('${_pad}        $srcType _d2cItem = _d2cSrc[_d2cI];');
       _implBuf.writeln(
-          '${_pad}        dlist_push_val(_d2cList, $dvalCtor(($pushed)));');
+          '${_pad}        dlist_push_box(_d2cList, $dvalCtor(($pushed)));');
       _implBuf.writeln('${_pad}    }');
       _implBuf.writeln('${_pad}}');
       if (wrapBytes) {
@@ -4170,6 +4204,7 @@ fi
 
     _currentReturnType = returnType;
     _currentClassName = className;
+    _cHasThis = !proc.isStatic && !proc.isFactory;
     final savedInScopeTypeParams = _inScopeTypeParams;
     _inScopeTypeParams = {};
 
@@ -4224,6 +4259,7 @@ fi
     if (isGenerator) {
       final innerType = _extractIterableInnerType(func.returnType);
       _currentGeneratorInnerType = innerType;
+      if (emitC && isAsyncStar) _implBuf.writeln('${_pad}/*D2C_ASYNC_STAR*/');
       _implBuf.writeln('${_pad}auto _result = GC::allocateLocal(new List<$innerType>());');
       _emitGcRootPin('_result', _implBuf);
     }
@@ -4308,8 +4344,10 @@ fi
     _expectedMapKeyType = savedExpectedMapKeyType;
     _expectedMapValueType = savedExpectedMapValueType;
     _inScopeTypeParams = savedInScopeTypeParams;
+    _cHasThis = false;
   }
   void _emitCppFactoryConstructor(String className, String structName, Procedure proc, {Class? classNode}) {
+    _cHasThis = false;
     final cleanClassName = _cleanName(className);
     final factoryName = proc.name.text;
     final funcName = factoryName.isEmpty
@@ -4551,6 +4589,7 @@ fi
 
     _currentReturnType = returnType;
     _currentClassName = '';
+    _cHasThis = false;
     final savedInScopeTypeParams = _inScopeTypeParams;
     _inScopeTypeParams = func.typeParameters.map((tp) => tp.name ?? 'T').toSet();
 
@@ -4634,6 +4673,7 @@ fi
       // sync*/async* 生成器：创建结果列表，收集 yield 值，返回列表
       final innerType = _extractIterableInnerType(func.returnType);
       _currentGeneratorInnerType = innerType;
+      if (emitC && isAsyncStar) _implBuf.writeln('${_pad}/*D2C_ASYNC_STAR*/');
       _implBuf.writeln('${_pad}auto _result = GC::allocateLocal(new List<$innerType>());');
       _emitGcRootPin('_result', _implBuf);
       if (func.body != null) {
@@ -4980,6 +5020,7 @@ fi
       final returnType = proc.isSetter ? 'void' : _cppType(func.returnType);
       _currentReturnType = returnType;
       _currentClassName = enumName;
+      _cHasThis = !proc.isStatic;
 
       // 参数列表
       final params = <String>['$enumName* this_'];
@@ -5275,7 +5316,9 @@ fi
       final savedReturnType = _currentReturnType;
       _currentReturnType = returnType;
       final savedClassName = _currentClassName;
+      final savedHasThis = _cHasThis;
       _currentClassName = mixinName;
+      _cHasThis = true;
       final savedInScopeTypeParams = _inScopeTypeParams;
       _inScopeTypeParams = allTypeParams.map((tp) => tp.name ?? 'T').toSet();
 
@@ -5321,6 +5364,7 @@ fi
       _indent = 0;
       _currentReturnType = savedReturnType;
       _currentClassName = savedClassName;
+      _cHasThis = savedHasThis;
       _inScopeTypeParams = savedInScopeTypeParams;
       _isAsyncFunction = savedIsAsync;
       _asyncInnerType = savedAsyncInnerType;
@@ -6014,10 +6058,101 @@ fi
 
   String _emitCppTypeLiteral(TypeLiteral expr) {
     final t = expr.type;
+    if (emitC && t is TypeParameterType) return _cTypeParamLiteral(t);
     if (t is InterfaceType) {
       return _cppStringLiteral(t.classNode.name);
     }
     return _cppStringLiteral(t.toString());
+  }
+
+  /// `$T` 在运行时是构造这个对象时记下的类型参数名，不是 Kernel 的调试字符串。
+  String _cTypeParamLiteral(TypeParameterType t) {
+    final read = _cTypeArgRead(t.parameter);
+    if (read.startsWith('"') && read.endsWith('"')) {
+      return _cppStringLiteral(read.substring(1, read.length - 1));
+    }
+    return 'string_from_c_str($read)';
+  }
+
+  /// 实例方法里的类类型参数读对象上记下的名字。静态方法和泛型方法没有 this。
+  String _cTypeArgRead(TypeParameter p) {
+    final cls = _classNodes[_currentClassName];
+    if (_cHasThis && cls != null) {
+      for (var i = 0; i < cls.typeParameters.length; i++) {
+        final tp = cls.typeParameters[i];
+        if (identical(tp, p) || tp.name == p.name) {
+          return 'd2c_type_arg((AnyGC*)this_, $i)';
+        }
+      }
+    }
+    return '"${p.name ?? 'T'}"';
+  }
+
+  int _cTypeParamIndex(TypeParameter p) {
+    final cls = _classNodes[_currentClassName];
+    if (cls != null) {
+      for (var i = 0; i < cls.typeParameters.length; i++) {
+        final tp = cls.typeParameters[i];
+        if (identical(tp, p) || tp.name == p.name) return i;
+      }
+    }
+    return 0;
+  }
+
+  String _cDartTypeExpr(DartType t, {required bool ctorParam}) {
+    final nullable = t.nullability == Nullability.nullable ? '?' : '';
+    if (t is TypeParameterType) {
+      if (ctorParam && _cHasThis) {
+        final i = _cTypeParamIndex(t.parameter);
+        return '_d2c_tn$i';
+      }
+      final expr = _cTypeArgRead(t.parameter);
+      return nullable.isEmpty ? expr : 'd2c_type_apply($expr, 0, NULL)';
+    }
+    if (t is DynamicType) return '"dynamic$nullable"';
+    if (t is VoidType) return '"void"';
+    if (t is NullType) return '"Null"';
+    if (t is NeverType) return '"Never$nullable"';
+    if (t is InterfaceType) {
+      final name = t.classNode.name;
+      if (t.typeArguments.isEmpty) return '"$name$nullable"';
+      final parts = t.typeArguments.map((a) => _cDartTypeExpr(a, ctorParam: ctorParam)).toList();
+      final literal = parts.every((p) => p.startsWith('"') && p.endsWith('"'));
+      if (literal) {
+        final inner = parts.map((p) => p.substring(1, p.length - 1)).join(', ');
+        return '"$name<$inner>$nullable"';
+      }
+      return 'd2c_type_apply("$name", ${parts.length}, (const char*[]){${parts.join(', ')}})';
+    }
+    if (t is FutureOrType) {
+      final inner = _cDartTypeExpr(t.typeArgument, ctorParam: ctorParam);
+      if (inner.startsWith('"') && inner.endsWith('"')) {
+        return '"FutureOr<${inner.substring(1, inner.length - 1)}>$nullable"';
+      }
+      return 'd2c_type_apply("FutureOr", 1, (const char*[]){$inner})';
+    }
+    if (t is FunctionType) return '"Function$nullable"';
+    return '"dynamic"';
+  }
+
+  void _cAddTypeNameParams(List<String> params, Class? cls) {
+    if (!emitC || cls == null) return;
+    for (var i = 0; i < cls.typeParameters.length; i++) {
+      params.add('const char* _d2c_tn$i');
+    }
+  }
+
+  List<String> _cTypeNameArgs(Class cls, List<DartType> types, {required bool ctorParam}) {
+    if (!emitC) return [];
+    final out = <String>[];
+    for (var i = 0; i < cls.typeParameters.length; i++) {
+      if (i < types.length) {
+        out.add(_cDartTypeExpr(types[i], ctorParam: ctorParam));
+      } else {
+        out.add('"${cls.typeParameters[i].name ?? 'dynamic'}"');
+      }
+    }
+    return out;
   }
 
   // ==========================================================================
@@ -7399,6 +7534,77 @@ fi
     }
   }
 
+  /// 具体 List/Set/Map 的增删查直接调运行库，参数保持原类型，不装箱、不走虚表。
+  /// Iterable 不在这里：静态类型不保证对象是 DList。
+  String? _cDirectCollMethod(
+      String receiver, String rawTypeName, String methodName, List<String> args) {
+    final list = rawTypeName == 'List' || rawTypeName == '_List' || rawTypeName == '_GrowableList';
+    final set = rawTypeName == 'Set' || rawTypeName == '_Set';
+    final map = rawTypeName == 'Map' || rawTypeName == '_Map';
+    String one() => args.length == 1 ? 'd2c_as_dval(${args.first})' : '';
+    if (list) {
+      final xs = '((DList*)($receiver))';
+      switch (methodName) {
+        case 'add':
+          if (args.length != 1) return null;
+          return 'dlist_push_box($xs, ${args.first})';
+        case 'clear':
+          return 'dlist_clear($xs)';
+        case 'contains':
+          if (args.length != 1) return null;
+          return 'dlist_contains_val($xs, ${one()})';
+        case 'remove':
+          if (args.length != 1) return null;
+          return 'dlist_remove_val($xs, ${one()})';
+        case 'isEmpty':
+          return '(dlist_length($xs) == 0)';
+        case 'isNotEmpty':
+          return '(dlist_length($xs) != 0)';
+        case 'length':
+          return '((int64_t)dlist_length($xs))';
+      }
+    }
+    if (set) {
+      final xs = '((DSet*)($receiver))';
+      switch (methodName) {
+        case 'add':
+          if (args.length != 1) return null;
+          return 'dset_add_val($xs, ${one()})';
+        case 'contains':
+          if (args.length != 1) return null;
+          return 'dset_contains_val($xs, ${one()})';
+        case 'remove':
+          if (args.length != 1) return null;
+          return 'dset_remove_val($xs, ${one()})';
+        case 'clear':
+          return 'dset_clear($xs)';
+        case 'isEmpty':
+          return '(dset_length($xs) == 0)';
+        case 'isNotEmpty':
+          return '(dset_length($xs) != 0)';
+        case 'length':
+          return '((int64_t)dset_length($xs))';
+      }
+    }
+    if (map) {
+      final xs = '((DMap*)($receiver))';
+      switch (methodName) {
+        case 'containsKey':
+          if (args.length != 1) return null;
+          return '(!dmap_missing_v($xs, ${one()}))';
+        case 'clear':
+          return 'dmap_clear($xs)';
+        case 'isEmpty':
+          return '(dmap_length($xs) == 0)';
+        case 'isNotEmpty':
+          return '(dmap_length($xs) != 0)';
+        case 'length':
+          return '((int64_t)dmap_length($xs))';
+      }
+    }
+    return null;
+  }
+
   String _emitCppCollectionMethodCall(String receiver, String methodName, Arguments arguments, InterfaceType type, [List<DartType>? methodTypeArgs]) {
     // Normalize type name to canonical collection type
     final rawTypeName = type.classNode.name;
@@ -7452,6 +7658,11 @@ fi
           if (args.isNotEmpty) return '$receiver->$methodName($args)';
           return '$receiver->$methodName()';
       }
+    }
+
+    if (emitC && !_dartTypeHasUnresolvedTypeParam(type)) {
+      final direct = _cDirectCollMethod(receiver, rawTypeName, methodName, allArgExprs);
+      if (direct != null) return direct;
     }
 
     // ── ClassInfo 派发 ──
@@ -7653,6 +7864,16 @@ fi
     final isMap = name == 'Map' || name == '_Map';
     final isSet = name == 'Set' || name == '_Set';
     if (!isList && !isMap && !isSet) return null;
+    if (emitC) {
+      final len = isList
+          ? 'dlist_length((DList*)($receiver))'
+          : isSet
+              ? 'dset_length((DSet*)($receiver))'
+              : 'dmap_length((DMap*)($receiver))';
+      if (fieldName == 'length') return '((int64_t)($len))';
+      if (fieldName == 'isEmpty') return '(($len) == 0)';
+      return '(($len) != 0)';
+    }
     final obj = 'static_cast<${_cppType(type)}>($receiver)';
     final len = isMap
         ? '$obj->_keys->_storage.size()'
@@ -9815,6 +10036,9 @@ fi
               : _cppDefaultValue(ty));
         }
       }
+    }
+    if (emitC && typeParams.isNotEmpty) {
+      positionalArgs.addAll(_cTypeNameArgs(enclosingClass, args.types, ctorParam: false));
     }
 
     final callArgs = positionalArgs.join(', ');
@@ -12659,6 +12883,7 @@ fi
   }
 
   void _emitCppAsyncStart(StringBuffer buf) {
+    if (emitC) buf.writeln('${_pad}/*D2C_ASYNC*/');
     buf.writeln('${_pad}auto _promise = GC::allocateLocal(new Promise<$_asyncInnerType>());');
     _emitGcRootPin('_promise', buf);
     buf.writeln('${_pad}try {');
@@ -14519,6 +14744,7 @@ fi
     }
     if (constant is TypeLiteralConstant) {
       final t = constant.type;
+      if (emitC && t is TypeParameterType) return _cTypeParamLiteral(t);
       if (t is InterfaceType) {
         return _cppStringLiteral(t.classNode.name);
       }

@@ -29,22 +29,22 @@ static int64_t host_arg_i(const dart2cpp_slot* args, int64_t argc, int i) {
     if (args == NULL || i >= argc) return 0;
     return args[i].i;
 }
-static DList* host_as_list(const dart2cpp_slot* s) {
+static List* host_as_list(const dart2cpp_slot* s) {
     if (s == NULL || s->ptr == NULL) return NULL;
-    return (DList*)s->ptr;
+    return (List*)s->ptr;
 }
 static int64_t host_list_i(const dart2cpp_slot* s, int i) {
-    DList* xs = host_as_list(s);
+    List* xs = host_as_list(s);
     if (xs == NULL || xs->data == NULL || i < 0 || i >= xs->data->length) return 0;
     return dval_as_i64(xs->data->items[i]);
 }
 static double host_list_d(const dart2cpp_slot* s, int i) {
-    DList* xs = host_as_list(s);
+    List* xs = host_as_list(s);
     if (xs == NULL || xs->data == NULL || i < 0 || i >= xs->data->length) return 0;
     return dval_as_f64(xs->data->items[i]);
 }
 static int host_list_b(const dart2cpp_slot* s, int i) {
-    DList* xs = host_as_list(s);
+    List* xs = host_as_list(s);
     if (xs == NULL || xs->data == NULL || i < 0 || i >= xs->data->length) return 0;
     return dval_as_i64(xs->data->items[i]) != 0;
 }

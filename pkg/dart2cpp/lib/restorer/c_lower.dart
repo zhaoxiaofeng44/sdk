@@ -489,7 +489,555 @@ String lowerGeneratedCppToC(String source) {
   s = _terminateNonVoid(s);
   s = _popFramesOnReturn(s);
   s = _castDvalResults(s);
+  s = _deferAsync(s);
+  s = _alignDartNames(s);
   return s;
+}
+
+/// async 先返回 Promise，函数体改到微任务里跑。async* 同样推迟到 main 之后。
+String _deferAsync(String s) {
+  for (;;) {
+    final asyncAt = s.indexOf('/*D2C_ASYNC*/');
+    final starAt = s.indexOf('/*D2C_ASYNC_STAR*/');
+    if (asyncAt < 0 && starAt < 0) return s;
+    final star = starAt >= 0 && (asyncAt < 0 || starAt < asyncAt);
+    final at = star ? starAt : asyncAt;
+    final brace = s.lastIndexOf('{', at);
+    if (brace < 0) return s;
+    final lineStart = s.lastIndexOf('\n', brace) + 1;
+    final close = _matchBrace(s, brace);
+    if (close < 0) return s;
+    final sig = _parseCSig(s.substring(lineStart, brace).trim());
+    if (sig == null) {
+      final mark = star ? '/*D2C_ASYNC_STAR*/' : '/*D2C_ASYNC*/';
+      s = s.replaceRange(at, at + mark.length, '/*D2C_ASYNC_SKIP*/');
+      continue;
+    }
+    var body = s.substring(brace + 1, close);
+    body = body.replaceAll(star ? '/*D2C_ASYNC_STAR*/' : '/*D2C_ASYNC*/', '');
+    final rewritten = star ? _wrapAsyncStar(sig, body) : _wrapAsync(sig, body);
+    s = s.replaceRange(lineStart, close + 1, rewritten);
+    if (star) {
+      s = s.replaceAll('${sig.ret} ${sig.name}(', 'Promise* ${sig.name}(');
+    }
+  }
+}
+
+({String lead, String ret, String name, String params, List<({String type, String name})> parts})?
+    _parseCSig(String sig) {
+  final open = sig.indexOf('(');
+  final close = sig.lastIndexOf(')');
+  if (open < 0 || close < open) return null;
+  var head = sig.substring(0, open).trim();
+  final params = sig.substring(open + 1, close).trim();
+  var lead = '';
+  if (head.startsWith('static ')) {
+    lead = 'static ';
+    head = head.substring('static '.length).trim();
+  }
+  final headMatch = RegExp(r'^(.*\S)\s+(\w+)$').firstMatch(head);
+  if (headMatch == null) return null;
+  final ret = headMatch.group(1)!.trim();
+  final name = headMatch.group(2)!;
+  final parts = <({String type, String name})>[];
+  for (final raw in _splitCParams(params)) {
+    final part = RegExp(r'^(.*\S)\s+(\w+)$').firstMatch(raw.trim());
+    if (part == null) return null;
+    parts.add((type: part.group(1)!.trim(), name: part.group(2)!));
+  }
+  return (lead: lead, ret: ret, name: name, params: params, parts: parts);
+}
+
+List<String> _splitCParams(String params) {
+  final trimmed = params.trim();
+  if (trimmed.isEmpty || trimmed == 'void') return [];
+  final out = <String>[];
+  var depth = 0;
+  var start = 0;
+  var inStr = false;
+  for (var i = 0; i < params.length; i++) {
+    final c = params[i];
+    if (inStr) {
+      if (c == r'\') {
+        i++;
+        continue;
+      }
+      if (c == '"') inStr = false;
+      continue;
+    }
+    if (c == '"') {
+      inStr = true;
+      continue;
+    }
+    if (c == '(' || c == '[') depth++;
+    if (c == ')' || c == ']') depth--;
+    if (c == ',' && depth == 0) {
+      out.add(params.substring(start, i).trim());
+      start = i + 1;
+    }
+  }
+  final last = params.substring(start).trim();
+  if (last.isNotEmpty) out.add(last);
+  return out;
+}
+
+String _wrapAsync(
+    ({String lead, String ret, String name, String params, List<({String type, String name})> parts}) sig,
+    String body) {
+  body = body.replaceFirst('_promise = promise_new()', '_promise = d2c_current_promise()');
+  final impl = '${sig.name}__d2c_impl';
+  final thunk = '${sig.name}__d2c_body';
+  final cast = '(${sig.ret})';
+  if (sig.parts.isEmpty) {
+    return '''
+static ${sig.ret} $impl(void* _d2c_vp) {
+    (void)_d2c_vp;$body}
+static void $thunk(void* _d2c_vp) { (void)$impl(_d2c_vp); }
+${sig.lead}${sig.ret} ${sig.name}(${sig.params}) {
+    return $cast d2c_async_start($thunk, NULL, 0);
+}''';
+  }
+  final fields = sig.parts.map((p) => '${p.type} ${p.name};').join(' ');
+  final loads = sig.parts.map((p) => '${p.type} ${p.name} = _d2c_a->${p.name};').join('\n    ');
+  final stores = sig.parts.map((p) => '_d2c_a->${p.name} = ${p.name};').join('\n    ');
+  return '''
+static ${sig.ret} $impl(void* _d2c_vp) {
+    typedef struct { $fields } _D2CArgs;
+    _D2CArgs* _d2c_a = (_D2CArgs*)_d2c_vp;
+    $loads$body}
+static void $thunk(void* _d2c_vp) { (void)$impl(_d2c_vp); }
+${sig.lead}${sig.ret} ${sig.name}(${sig.params}) {
+    typedef struct { $fields } _D2CArgs;
+    _D2CArgs* _d2c_a = (_D2CArgs*)d2c_alloc_args(sizeof(_D2CArgs));
+    $stores
+    return $cast d2c_async_start($thunk, _d2c_a, sizeof(_D2CArgs));
+}''';
+}
+
+String _wrapAsyncStar(
+    ({String lead, String ret, String name, String params, List<({String type, String name})> parts}) sig,
+    String body) {
+  body = body.replaceAll(
+      RegExp(r'return\s+(?:\(\s*(?:DList|List)\s*\*\s*\)\s*)?\(?_result\)?\s*;'),
+      'promise_complete(_d2c_star_p, (AnyGC*)(_result)); return;');
+  final thunk = '${sig.name}__d2c_fill';
+  final fields = [
+    'Promise* _d2c_p;',
+    ...sig.parts.map((p) => '${p.type} ${p.name};'),
+  ].join(' ');
+  final loads = sig.parts.map((p) => '${p.type} ${p.name} = _d2c_a->${p.name};').join('\n    ');
+  final stores = sig.parts.map((p) => '_d2c_a->${p.name} = ${p.name};').join('\n    ');
+  final loadBlock = loads.isEmpty ? '' : '$loads\n    ';
+  final storeBlock = stores.isEmpty ? '' : '$stores\n    ';
+  return '''
+static void $thunk(void* _d2c_vp) {
+    typedef struct { $fields } _D2CArgs;
+    _D2CArgs* _d2c_a = (_D2CArgs*)_d2c_vp;
+    ${loadBlock}Promise* _d2c_star_p = _d2c_a->_d2c_p;$body}
+${sig.lead}Promise* ${sig.name}(${sig.params}) {
+    typedef struct { $fields } _D2CArgs;
+    _D2CArgs* _d2c_a = (_D2CArgs*)d2c_alloc_args(sizeof(_D2CArgs));
+    _d2c_a->_d2c_p = promise_new();
+    ${storeBlock}d2c_enqueue_micro($thunk, _d2c_a, sizeof(_D2CArgs));
+    return _d2c_a->_d2c_p;
+}''';
+}
+
+
+/// 生成代码里的运行库名字对齐 Dart，函数用小写加下划线：`list_add`、`string_to_upper_case`、`print`。
+/// 字符串字面量和注释保持原样，避免改掉程序要打印的文本。
+const Map<String, String> _dartApiNames = {
+    'string_replaceFirst_impl': 'string_replace_first_impl',
+    'string_replaceRange_impl': 'string_replace_range_impl',
+    'string_lastIndexOf_impl': 'string_last_index_of_impl',
+    'string_codeUnitAt_impl': 'string_code_unit_at_impl',
+    'string_buffer_writeln': 'string_buffer_writeln',
+    'string_replaceAll_str': 'string_replace_all_pattern',
+    'string_trimRight_impl': 'string_trim_right_impl',
+    'string_fromCharCodes': 'string_from_char_codes',
+    'string_replaceAll_re': 'string_replace_all_regexp',
+    'string_trimLeft_impl': 'string_trim_left_impl',
+    'string_buffer_write': 'string_buffer_write',
+    'string_fromCharCode': 'string_from_char_code',
+    'string_replaceFirst': 'string_replace_first',
+    'string_replaceRange': 'string_replace_range',
+    'string_toLower_impl': 'string_to_lower_case_impl',
+    'string_toUpper_impl': 'string_to_upper_case_impl',
+    'dlist_contains_val': 'list_contains',
+    'string_lastIndexOf': 'string_last_index_of',
+    'dmap_put_i64_impl': 'map_set_int',
+    'dmap_put_val_impl': 'map_set_string',
+    'dset_contains_val': 'set_contains',
+    'dstr_concat2_impl': 'string_plus_impl',
+    'dstr_concat3_impl': 'string_plus3_impl',
+    'map_put_if_absent': 'map_put_if_absent',
+    'string_codeUnitAt': 'string_code_unit_at',
+    'string_replaceAll': 'string_replace_all',
+    'dlist_remove_val': 'list_remove',
+    'string_split_str': 'string_split_pattern',
+    'string_trimRight': 'string_trim_right',
+    'dart_print_bool': 'print_bool',
+    'dart_print_cstr': 'print_cstr',
+    'dart_print_dval': 'print_value',
+    'dmap_at_is_null': 'map_missing',
+    'dmap_get_bool_v': 'map_get_bool',
+    'dset_remove_val': 'set_remove',
+    'dstr_unbox_impl': 'string_unbox_impl',
+    'string_padRight': 'string_pad_right',
+    'string_pad_impl': 'string_pad_impl',
+    'string_split_re': 'string_split_regexp',
+    'string_toDouble': 'double_parse',
+    'string_trimLeft': 'string_trim_left',
+    'dart_print_f64': 'print_double',
+    'dart_print_i64': 'print_int',
+    'dart_print_int': 'print_int32',
+    'dart_print_ptr': 'print_object',
+    'dart_print_str': 'print_string',
+    'dlist_push_box': 'list_add',
+    'dlist_push_val': 'list_add_value',
+    'dlist_put_bool': 'list_set_bool',
+    'dmap_get_f64_v': 'map_get_double',
+    'dmap_get_i64_v': 'map_get_int',
+    'dmap_get_obj_v': 'map_get_object',
+    'dmap_get_str_v': 'map_get_string',
+    'dmap_missing_v': 'map_missing_value',
+    'dstr_from_bool': 'bool_to_string',
+    'dstr_from_char': 'string_from_char',
+    'dstr_from_cstr': 'string_from_c_str',
+    'dstr_from_dval': 'object_to_string_value',
+    'listCopiedFrom': 'list_from',
+    'list_generated': 'list_generate',
+    'map_at_is_null': 'map_missing_string',
+    'string_padLeft': 'string_pad_left',
+    'string_toLower': 'string_to_lower_case',
+    'string_toUpper': 'string_to_upper_case',
+    'dlist_at_bool': 'list_at_bool',
+    'dlist_get_str': 'list_at_string',
+    'dlist_put_f64': 'list_set_double',
+    'dlist_put_obj': 'list_set_object',
+    'dlist_put_str': 'list_set_string',
+    'dlist_put_val': 'list_set',
+    'dstr_concat_n': 'string_plus_n',
+    'dstr_from_buf': 'string_from_bytes',
+    'dstr_from_f64': 'double_to_string',
+    'dstr_from_i64': 'int_to_string',
+    'dstr_from_int': 'int_to_string32',
+    'dstr_from_ptr': 'object_to_string_ptr',
+    'dlist_at_f64': 'list_at_double',
+    'dlist_at_i64': 'list_at_int',
+    'dlist_at_obj': 'list_at_object',
+    'dlist_at_val': 'list_at_value',
+    'dlist_length': 'list_length',
+    'dlist_of_str': 'list_of_strings',
+    'dmap_put_i64': 'map_set',
+    'dset_add_val': 'set_add',
+    'dstr_concat2': 'string_plus',
+    'dstr_concat3': 'string_plus3',
+    'dstr_eq_impl': 'string_equals_impl',
+    'dstr_is_null': 'string_is_null',
+    'dstr_substr2': 'string_substring_len',
+    'string_split': 'string_split',
+    'string_toInt': 'int_parse',
+    'dlist_clear': 'list_clear',
+    'dmap_at_bool': 'map_at_bool',
+    'dmap_at_f64': 'map_at_double',
+    'dmap_at_i64': 'map_at_int',
+    'dmap_at_obj': 'map_at_object',
+    'dmap_at_str': 'map_at_string',
+    'dmap_length': 'map_length',
+    'dmap_of_kv': 'map_of_pairs',
+    'dset_length': 'set_length',
+    'dstr_substr': 'string_substring',
+    'fromEntries': 'map_from_entries',
+    'list_filled': 'list_filled',
+    'string_npos': 'string_not_found',
+    'string_trim': 'string_trim',
+    'dart_print': 'print',
+    'dmap_clear': 'map_clear',
+    'dmap_entry': 'map_entry_new',
+    'dmap_get_v': 'map_get',
+    'dmap_set_v': 'map_set_value',
+    'dset_clear': 'set_clear',
+    'dstr_c_str': 'string_c_str',
+    'dstr_chars': 'string_chars',
+    'dstr_empty': 'string_is_empty',
+    'dstr_unbox': 'string_unbox',
+    'DMap_from': 'map_from',
+    'dlist_new': 'list_new',
+    'dstr_cstr': 'string_intern_c_str',
+    'dstr_find': 'string_index_of',
+    'dstr_null': 'string_null',
+    'dart_str': 'dart_to_string',
+    'dlist_of': 'list_of',
+    'dmap_new': 'map_new',
+    'dset_new': 'set_new',
+    'dstr_len': 'string_length',
+    'dstr_lit': 'string_lit',
+    'list_put': 'list_set_int',
+    'dmap_of': 'map_of',
+    'dset_of': 'set_of',
+    'dstr_as': 'string_from',
+    'dstr_at': 'string_code_unit',
+    'dstr_eq': 'string_equals',
+    'dstr_id': 'string_id',
+    'list_at': 'list_at',
+    'map_put': 'map_set_int_for_string',
+    'map_at': 'map_at',
+    '_toStr': '_to_str',
+    '_vptrRet': '_vptr_ret',
+    'dart_isNull': 'dart_is_null',
+    'double_toStringAsExponential': 'double_to_string_as_exponential',
+    'double_toStringAsFixed': 'double_to_string_as_fixed',
+    'double_toStringAsPrecision': 'double_to_string_as_precision',
+    'int_toRadixString': 'int_to_radix_string',
+    '_PromiseThen_call': '_promise_then_call',
+    'GC_allocateGlobal': 'gc_allocate_global',
+    'GlobalScheduler_instance': 'global_scheduler_instance',
+    'List_add': 'list_add',
+    'List_addValue': 'list_add_value',
+    'List_at': 'list_at',
+    'List_atBool': 'list_at_bool',
+    'List_atDouble': 'list_at_double',
+    'List_atInt': 'list_at_int',
+    'List_atObject': 'list_at_object',
+    'List_atString': 'list_at_string',
+    'List_atValue': 'list_at_value',
+    'List_clear': 'list_clear',
+    'List_contains': 'list_contains',
+    'List_filled': 'list_filled',
+    'List_from': 'list_from',
+    'List_generate': 'list_generate',
+    'List_length': 'list_length',
+    'List_new': 'list_new',
+    'List_of': 'list_of',
+    'List_ofStrings': 'list_of_strings',
+    'List_remove': 'list_remove',
+    'List_set': 'list_set',
+    'List_setBool': 'list_set_bool',
+    'List_setDouble': 'list_set_double',
+    'List_setInt': 'list_set_int',
+    'List_setObject': 'list_set_object',
+    'List_setString': 'list_set_string',
+    'MapEntry_new': 'map_entry_new',
+    'Map_at': 'map_at',
+    'Map_atBool': 'map_at_bool',
+    'Map_atDouble': 'map_at_double',
+    'Map_atInt': 'map_at_int',
+    'Map_atObject': 'map_at_object',
+    'Map_atString': 'map_at_string',
+    'Map_clear': 'map_clear',
+    'Map_from': 'map_from',
+    'Map_fromEntries': 'map_from_entries',
+    'Map_get': 'map_get',
+    'Map_getBool': 'map_get_bool',
+    'Map_getDouble': 'map_get_double',
+    'Map_getInt': 'map_get_int',
+    'Map_getObject': 'map_get_object',
+    'Map_getString': 'map_get_string',
+    'Map_length': 'map_length',
+    'Map_missing': 'map_missing',
+    'Map_missingString': 'map_missing_string',
+    'Map_missingValue': 'map_missing_value',
+    'Map_new': 'map_new',
+    'Map_of': 'map_of',
+    'Map_ofPairs': 'map_of_pairs',
+    'Map_putIfAbsent': 'map_put_if_absent',
+    'Map_set': 'map_set',
+    'Map_setInt': 'map_set_int',
+    'Map_setIntForString': 'map_set_int_for_string',
+    'Map_setString': 'map_set_string',
+    'Map_setValue': 'map_set_value',
+    'Object_toStringPtr': 'object_to_string_ptr',
+    'Object_toStringValue': 'object_to_string_value',
+    'Set_add': 'set_add',
+    'Set_clear': 'set_clear',
+    'Set_contains': 'set_contains',
+    'Set_length': 'set_length',
+    'Set_new': 'set_new',
+    'Set_of': 'set_of',
+    'Set_remove': 'set_remove',
+    'StringBox_init': 'string_box_init',
+    'StringBuffer_init': 'string_buffer_init',
+    'StringBuffer_write': 'string_buffer_write',
+    'StringBuffer_writeln': 'string_buffer_writeln',
+    'String_cStr': 'string_c_str',
+    'String_chars': 'string_chars',
+    'String_codeUnit': 'string_code_unit',
+    'String_codeUnitAt': 'string_code_unit_at',
+    'String_codeUnitAt_impl': 'string_code_unit_at_impl',
+    'String_equals': 'string_equals',
+    'String_equals_impl': 'string_equals_impl',
+    'String_from': 'string_from',
+    'String_fromBytes': 'string_from_bytes',
+    'String_fromCStr': 'string_from_c_str',
+    'String_fromChar': 'string_from_char',
+    'String_fromCharCode': 'string_from_char_code',
+    'String_fromCharCodes': 'string_from_char_codes',
+    'String_id': 'string_id',
+    'String_indexOf': 'string_index_of',
+    'String_internCStr': 'string_intern_c_str',
+    'String_isEmpty': 'string_is_empty',
+    'String_isNull': 'string_is_null',
+    'String_lastIndexOf': 'string_last_index_of',
+    'String_lastIndexOf_impl': 'string_last_index_of_impl',
+    'String_length': 'string_length',
+    'String_lit': 'string_lit',
+    'String_notFound': 'string_not_found',
+    'String_null': 'string_null',
+    'String_padLeft': 'string_pad_left',
+    'String_padRight': 'string_pad_right',
+    'String_pad_impl': 'string_pad_impl',
+    'String_plus': 'string_plus',
+    'String_plus3': 'string_plus3',
+    'String_plus3_impl': 'string_plus3_impl',
+    'String_plusN': 'string_plus_n',
+    'String_plus_impl': 'string_plus_impl',
+    'String_replaceAll': 'string_replace_all',
+    'String_replaceAll_pattern': 'string_replace_all_pattern',
+    'String_replaceAll_regexp': 'string_replace_all_regexp',
+    'String_replaceFirst': 'string_replace_first',
+    'String_replaceFirst_impl': 'string_replace_first_impl',
+    'String_replaceRange': 'string_replace_range',
+    'String_replaceRange_impl': 'string_replace_range_impl',
+    'String_split': 'string_split',
+    'String_split_pattern': 'string_split_pattern',
+    'String_split_regexp': 'string_split_regexp',
+    'String_substring': 'string_substring',
+    'String_substringLen': 'string_substring_len',
+    'String_toLowerCase': 'string_to_lower_case',
+    'String_toLowerCase_impl': 'string_to_lower_case_impl',
+    'String_toUpperCase': 'string_to_upper_case',
+    'String_toUpperCase_impl': 'string_to_upper_case_impl',
+    'String_trim': 'string_trim',
+    'String_trimLeft': 'string_trim_left',
+    'String_trimLeft_impl': 'string_trim_left_impl',
+    'String_trimRight': 'string_trim_right',
+    'String_trimRight_impl': 'string_trim_right_impl',
+    'String_unbox': 'string_unbox',
+    'String_unbox_impl': 'string_unbox_impl',
+    '_anyToString': '_any_to_string',
+    '_ifaceAdapter': '_iface_adapter',
+    'bool_toString': 'bool_to_string',
+    'dart2cppHostCall': 'dart2cpp_host_call',
+    'dart2cppHostLoadLibrary': 'dart2cpp_host_load_library',
+    'dart_compareTo': 'dart_compare_to',
+    'dart_toString': 'dart_to_string',
+    'double_toString': 'double_to_string',
+    'int_toString': 'int_to_string',
+    'int_toString32': 'int_to_string32',
+    'iterator_moveNext': 'iterator_move_next',
+    'print_Object': 'print_object',
+    'print_String': 'print_string',
+    'promise_addKeepAlive': 'promise_add_keep_alive',
+    'promise_catchError': 'promise_catch_error',
+    'promise_completeException': 'promise_complete_exception',
+    'promise_completeTyped': 'promise_complete_typed',
+    'promise_isCompleted': 'promise_is_completed',
+    'promise_isError': 'promise_is_error',
+    'promise_isPending': 'promise_is_pending',
+    'promise_typedResult': 'promise_typed_result',
+    'DateTime_now': 'date_time_now',
+    'Duration_milliseconds': 'duration_milliseconds',
+    'Promise_resolved': 'promise_resolved',
+    'dart2cppHostLoadedCount': 'dart2cpp_host_loaded_count',
+    'dart2cppHostLookup': 'dart2cpp_host_lookup',
+    'DartException_Kind_StateError': 'dart_exception_kind_state_error',
+};
+
+String _alignDartNames(String s) {
+  final out = StringBuffer();
+  var i = 0;
+  while (i < s.length) {
+    final c = s.codeUnitAt(i);
+    if (c == 0x2f && i + 1 < s.length && s.codeUnitAt(i + 1) == 0x2f) {
+      final j = s.indexOf('\n', i);
+      final end = j < 0 ? s.length : j + 1;
+      out.write(s.substring(i, end));
+      i = end;
+      continue;
+    }
+    if (c == 0x2f && i + 1 < s.length && s.codeUnitAt(i + 1) == 0x2a) {
+      final j = s.indexOf('*/', i + 2);
+      final end = j < 0 ? s.length : j + 2;
+      out.write(s.substring(i, end));
+      i = end;
+      continue;
+    }
+    if (c == 0x22) {
+      var j = i + 1;
+      while (j < s.length) {
+        if (s.codeUnitAt(j) == 0x5c) {
+          j += 2;
+          continue;
+        }
+        if (s.codeUnitAt(j) == 0x22) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out.write(s.substring(i, j));
+      i = j;
+      continue;
+    }
+    if (c == 0x27) {
+      var j = i + 1;
+      while (j < s.length) {
+        if (s.codeUnitAt(j) == 0x5c) {
+          j += 2;
+          continue;
+        }
+        if (s.codeUnitAt(j) == 0x27) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out.write(s.substring(i, j));
+      i = j;
+      continue;
+    }
+    final isIdent = (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c == 0x5f;
+    if (isIdent) {
+      var j = i + 1;
+      while (j < s.length) {
+        final d = s.codeUnitAt(j);
+        final ok = (d >= 0x41 && d <= 0x5a) || (d >= 0x61 && d <= 0x7a) ||
+            (d >= 0x30 && d <= 0x39) || d == 0x5f;
+        if (!ok) break;
+        j++;
+      }
+      final ident = s.substring(i, j);
+      final nxt = j < s.length ? s[j] : '';
+      out.write(nxt == '.' && ident == 'string' ? ident : _renameDartIdent(ident));
+      i = j;
+      continue;
+    }
+    out.writeCharCode(c);
+    i++;
+  }
+  return out.toString();
+}
+
+String _renameDartIdent(String ident) {
+  final exact = _dartApiNames[ident];
+  if (exact != null) return exact;
+  const prefixes = <List<String>>[
+    ['DMapEntry', 'MapEntry'],
+    ['DIterable', 'Iterable'],
+    ['DList', 'List'],
+    ['DMap', 'Map'],
+    ['DSet', 'Set'],
+  ];
+  for (final pair in prefixes) {
+    final old = pair[0];
+    final neu = pair[1];
+    if (ident == old) return neu;
+    final head = '${old}_';
+    if (ident.startsWith(head)) return '${neu}_${ident.substring(head.length)}';
+  }
+  if (ident == 'string') return 'String';
+  return ident;
 }
 
 /// Kernel 已经保证非 void 函数不会落到末尾（穷尽的 enum switch、finally 里的
@@ -2998,7 +3546,7 @@ String _renameCallsWithComma(String s, String name, String repl) {
 
 String _rewriteLateSyntax(String s) {
   s = _rewriteInstanceDots(s);
-  s = _rewriteDotCall(s, '->addKeepAlive', 'promise_addKeepAlive');
+  s = _rewriteDotCall(s, '->addKeepAlive', 'promise_add_keep_alive');
   s = _rewriteDotCall(s, '->compareTo', 'd2c_compare_to', keepVtable: true);
   s = _rewriteDotCall(s, '.c_str', 'dstr_c_str');
   s = _rewriteDotCall(s, '->inMilliseconds', 'duration_ms');

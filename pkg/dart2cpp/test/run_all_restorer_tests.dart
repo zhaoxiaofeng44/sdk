@@ -1,5 +1,5 @@
 #!/usr/bin/env dart
-/// 批量运行所有 C++ 生成+编译测试用例
+/// 批量运行所有 C 生成+编译测试用例
 import 'dart:io';
 import 'package:kernel/kernel.dart';
 
@@ -34,11 +34,6 @@ const List<String> _cStrictFlags = [
   '-Werror=uninitialized',
 ];
 
-const List<String> _cxxStrictFlags = [
-  '-Wno-everything',
-  '-Werror=return-type',
-];
-
 class _TestResult {
   final String name;
   final bool kernelCompileOk;
@@ -55,16 +50,6 @@ class _TestResult {
   });
 
   bool get passed => kernelCompileOk && cppGenerateOk && cppCompileOk;
-}
-
-/// 检查系统是否有 g++ 可用
-bool _hasGpp() {
-  try {
-    final result = Process.runSync('which', ['g++']);
-    return result.exitCode == 0;
-  } catch (_) {
-    return false;
-  }
 }
 
 Future<_TestResult> runOneTest(String baseName, String scriptDir) async {
@@ -106,7 +91,7 @@ Future<_TestResult> runOneTest(String baseName, String scriptDir) async {
     );
   }
 
-  // 步骤 3: 生成 C++ + 编译验证
+  // 步骤 3: 生成 C + 编译验证
   bool cppGenerateOk = false;
   bool cppCompileOk = false;
   try {
@@ -127,29 +112,18 @@ Future<_TestResult> runOneTest(String baseName, String scriptDir) async {
       );
 
       if (cppResult.exitCode == 0) {
+        cppCompileOk = true;
         print('  ✅ C 编译成功');
-        final cxxResult = await Process.run(
-          'clang++',
-          ['-std=c++20', '-x', 'c++', '-c', cppFile, '-o', '/dev/null', '-I', 'lib/platform/c', ..._cxxStrictFlags],
-        );
-        if (cxxResult.exitCode == 0) {
-          cppCompileOk = true;
-          print('  ✅ C++ 编译成功');
-        } else {
-          final stderr = (cxxResult.stderr as String).split('\n').take(8).join('\n     ');
-          print('  ❌ C++ 编译失败');
-          print('     $stderr');
-        }
       } else {
         final stderr = (cppResult.stderr as String).split('\n').take(8).join('\n     ');
         print('  ❌ C 编译失败');
         print('     $stderr');
       }
     } else {
-      print('  ⚠️  C++ 生成为空');
+      print('  ⚠️  C 生成为空');
     }
   } catch (e) {
-    print('  ❌ C++ 生成异常: $e');
+    print('  ❌ C 生成异常: $e');
   }
 
   return _TestResult(
@@ -163,17 +137,11 @@ Future<_TestResult> runOneTest(String baseName, String scriptDir) async {
 Future<void> main(List<String> args) async {
   final scriptDir = File(Platform.script.toFilePath()).parent.path;
 
-  // 检测 g++ 是否可用
-  final hasGpp = _hasGpp();
-  if (!hasGpp) {
-    print('⚠️  未检测到 g++，C++ 编译验证将跳过');
-  }
-
   // 支持通过参数指定子集，默认全部运行
   final casesToRun = args.where((a) => !a.startsWith('--')).toList();
   final effectiveCases = casesToRun.isNotEmpty ? casesToRun : _testCases;
 
-  print('🚀 批量 C++ 测试 — 共 ${effectiveCases.length} 个用例');
+  print('🚀 批量 C 测试 — 共 ${effectiveCases.length} 个用例');
 
   final results = <_TestResult>[];
   for (final name in effectiveCases) {
@@ -204,7 +172,7 @@ Future<void> main(List<String> args) async {
   final cppGenOk = results.where((r) => r.cppGenerateOk).length;
   final cppCompOk = results.where((r) => r.cppCompileOk).length;
   print('生成: $cppGenOk / ${results.length}');
-  print('C 与 C++ 都能编译: $cppCompOk / ${results.length}');
+  print('C 编译: $cppCompOk / ${results.length}');
 
   if (failed.isNotEmpty) {
     exit(1);
@@ -213,7 +181,7 @@ Future<void> main(List<String> args) async {
 
 String _failStage(_TestResult r) {
   if (!r.kernelCompileOk) return 'Kernel编译失败';
-  if (!r.cppGenerateOk) return 'C++生成失败';
-  if (!r.cppCompileOk) return 'C 或 C++ 编译失败';
+  if (!r.cppGenerateOk) return 'C生成失败';
+  if (!r.cppCompileOk) return 'C编译失败';
   return '';
 }
