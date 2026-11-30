@@ -1,0 +1,92 @@
+{
+  "scopeName": "source.tc",
+  "name": "tc",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.tc",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.tc",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.tc",
+          "begin": "'''",
+          "end": "'''"
+        },
+        {
+          "name": "string.quoted.triple.tc",
+          "begin": "\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.quoted.single.tc",
+          "begin": "'",
+          "end": "'",
+          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.tc" }]
+        },
+        {
+          "name": "string.quoted.double.tc",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "match": "\\$\\{[^}]*\\}", "name": "variable.interpolation.tc" },
+            { "match": "\\$[A-Za-z_][A-Za-z0-9_]*", "name": "variable.interpolation.tc" },
+            { "match": "\\\\.", "name": "constant.character.escape.tc" }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.tc",
+          "match": "\\b0x[0-9a-fA-F]+\\b|\\b\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.tc",
+          "match": "\\b(if|else|for|while|do|switch|case|default|break|continue|return|try|catch|finally|throw|rethrow|yield|await|async|sync)\\b"
+        },
+        {
+          "name": "keyword.other.tc",
+          "match": "\\b(import|export|part|library|show|hide|as|of|in|is|new|this|super|class|extends|with|implements|mixin|enum|abstract|external|static|final|const|var|void|late|required|get|set|operator|factory|on)\\b"
+        },
+        {
+          "name": "constant.language.tc",
+          "match": "\\b(true|false|null)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "entity.name.type.tc",
+          "match": "\\b(int|double|num|bool|String|List|Map|Set|Future|Object|dynamic|Never|Bytes|NativeLibrary)\\b"
+        },
+        {
+          "name": "entity.name.function.tc",
+          "match": "(?<=\\bfunction\\s+)[A-Za-z_][A-Za-z0-9_]*|\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    }
+  }
+}

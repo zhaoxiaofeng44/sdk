@@ -1,0 +1,95 @@
+--- singleton
+true
+42
+21
+--- arity
+42
+0
+4
+0
+1
+20
+8
+3
+10
+67
+--- edges
+0
+-3
+3
+18
+3
+-3
+1099511627783
+--- repeat
+4
+2
+9
+6
+--- second-instance
+false
+5
+7
+--- same-library
+42
+17
+8
+--- other-library
+true
+42
+-9
+0
+3
+--- missing-symbol
+symbol not found: .dart_tool/dart2cpp_tests/libprobe.dylib::probe_missing
+symbol not found: .dart_tool/dart2cpp_tests/libecho.dylib::echo_missing
+7
+8
+--- missing-library
+failed to load library: .dart_tool/dart2cpp_tests/no_such_native.dylib
+42
+5
+--- types
+3.75
+-1.5
+0.0
+false
+true
+false
+6
+0
+-5
+[]
+[4, 5]
+4.0
+[1.5, 2.0]
+true
+false
+[true, false]
+6
+256
+[]
+[255, 1]
+[255]
+2
+0
+ab
+
+6
+你好
+19
+0
+native result kind mismatch
+--- lazy
+true
+0
+7
+1
+false
+7
+1
+true
+0
+failed to load library: .dart_tool/dart2cpp_tests/no_such_native.dylib
+0
+7

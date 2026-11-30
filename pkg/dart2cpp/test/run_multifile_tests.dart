@@ -1,12 +1,12 @@
 #!/usr/bin/env dart
 
-/// 多文件 / 多 package C++ 发射测试驱动。
+/// 多文件 / 多 package C 发射测试驱动。
 ///
 /// 每个用例是一个目录，内含入口 entry.dart（可 import 本地文件或 package:）。
 /// 流程：
-///   1. `dart run` 入口，记录 Dart VM 期望输出；
-///   2. `dart compile kernel` 生成 dill；
-///   3. emitCppFilesFromComponent 逐库生成 .cpp + 共享头 + build.sh；
+///   1. 读取目录里的 expected.out（tc 的既定输出，不在 Dart VM 上现跑）；
+///   2. `dart compile kernel` 生成 dill（只做解析）；
+///   3. emitCppFilesFromComponent 逐库生成 .c + 共享头 + build.sh；
 ///   4. 在项目内的 .dart_tool/dart2cpp_tests/ 中执行生成的 build.sh；
 ///   5. 运行二进制，过滤运行时诊断行后与期望输出逐行比对。
 import 'dart:io';
@@ -55,17 +55,13 @@ Future<bool> _runCase(_Case c, String pkgRoot, String dartExe) async {
   final outDir = '${artifactDir.path}/out';
   print('  📁 测试产物: ${artifactDir.path}');
 
-  // 期望输出（Dart VM）
-  final runArgs = <String>[];
-  if (c.packagesFile != null) {
-    runArgs.add('--packages=$caseDir/${c.packagesFile}');
-  }
-  final vmRun = await Process.run(dartExe, [...runArgs, entryPath]);
-  if (vmRun.exitCode != 0) {
-    print('  ❌ Dart VM 运行失败: ${vmRun.stderr}');
+  // 期望输出：用例目录里的 expected.out。
+  final expectedFile = File('$caseDir/expected.out');
+  if (!expectedFile.existsSync()) {
+    print('  ❌ 缺少期望输出: ${expectedFile.path}');
     return false;
   }
-  final expected = _normalize(vmRun.stdout as String);
+  final expected = _normalize(expectedFile.readAsStringSync());
 
   // 1. Kernel 编译
   final kernelArgs = ['compile', 'kernel'];

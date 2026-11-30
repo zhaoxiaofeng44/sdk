@@ -1,0 +1,19 @@
+Rex: Woof!
+Buddy: Woooof!
+dogYears: 21
+Generic makes a sound
+Kitty: Meow!
+Animal(Kitty)
+box: 22
+roundtrip: multi-file
+helperA(5)=10
+helperB(5)=11
+whoAmI: entry / lib_a
+Hello, dart2cpp!
+Color(#00ff00)
+Color(#ff0000)
+same: true
+hex: #0000ff
+closure: 22
+async: 40
+done

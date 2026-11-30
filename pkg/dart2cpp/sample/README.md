@@ -1,53 +1,40 @@
-# Dart2Cpp Sample Directory
+# tc sample
 
-This directory contains example Dart code and demonstrates the conversion pipeline from Dart to C11.
+Example tc source and the compile-to-C pipeline. Syntax matches Dart. The program runs as the generated C binary.
 
 ## Directory Structure
 
 ```
 sample/
-├── src/           # Source Dart files to convert
-│   └── hello.dart # Example: Simple class with methods
-└── README.md      # This file
+├── src/
+│   ├── hello.tc   # tc source
+│   └── hello.dart # same program, kept so older commands still parse
+└── README.md
 ```
 
 ## Quick Start
 
 ```bash
-# Compile a Dart source to Kernel, then generate C (multi-file by default)
-dart tool/convert_dual.dart sample/src/hello.dart sample/output
-```
-
-This will:
-1. Compile the `.dart` source to kernel format (`.dill`)
-2. Convert the kernel AST to C11 — one `.c` per Dart library the entry
-   imports, plus a shared header `<program>.h` and a `build.sh`
-
-The generated C depends on the runtime header `lib/platform/c/dart2c.h`, which provides:
-
-- `AnyGC` - GC-managed object base struct
-- `ClassInfo` - Typed function-pointer vtable for virtual dispatch
-- `DFn` / `TypeFunction` - Callable closure base structs
-- Box types - For closure capture semantics
-- Static collections - `List` / `Map` / `Set`
-- Async support - `Promise`, `sm_await`
-
-Build and run everything the generator produced:
-
-```bash
+dart tool/tc.dart sample/src/hello.tc sample/output
 bash sample/output/build.sh && sample/output/hello
 ```
 
-Or compile a single-file emission (`--single`) manually:
+This will:
+
+1. Stage `.tc` to a temporary `.dart` tree and parse it with the Dart frontend
+2. Emit C11 — one `.c` per library, plus `<program>.h` and `build.sh`
+
+The generated C depends on `lib/platform/c/dart2c.h`.
+
+Single-file emission:
 
 ```bash
-dart tool/convert_dual.dart sample/src/hello.dart sample/output --single
+dart tool/tc.dart sample/src/hello.tc sample/output --single
 clang -std=c11 sample/output/hello.c lib/platform/c/dart2c.c -I lib/platform/c -o sample/output/hello
 ```
 
-## Adding Your Own Examples
+## Adding examples
 
-1. Create a new `.dart` file in `sample/src/` (it may `import` other local files
-   or `package:` libraries — each becomes its own `.c`)
-2. Run `dart tool/convert_dual.dart sample/src/<name>.dart sample/output`
-3. Check the C output in `sample/output/` and build with `build.sh`
+1. Add a `.tc` file under `sample/src/`. Relative imports use the `.tc` suffix and must live in that directory.
+2. Run `dart tool/tc.dart sample/src/<name>.tc sample/output`
+3. Build with `sample/output/build.sh`

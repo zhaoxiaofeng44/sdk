@@ -1,5 +1,5 @@
 name: dart2cpp
-description: Dart to C++ compiler and runtime library
+description: tc compiler. Dart-syntax sources lowered to C11; programs run only as C.
 version: 2.0.0
 
 environment:

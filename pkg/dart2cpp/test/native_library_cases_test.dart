@@ -6,20 +6,20 @@ class ProbeLib extends NativeLibrary {
 
   static final ProbeLib instance = ProbeLib();
 
-  int probe_add(int a, int b);
-  int probe_add_calls();
-  int probe_sub(int a, int b);
-  int probe_mul(int a, int b);
-  int probe_div(int a, int b);
-  int probe_neg(int v);
-  int probe_answer();
-  int probe_argc0();
-  int probe_argc1(int a);
-  int probe_argc3(int a, int b, int c);
-  int probe_mid(int a, int b, int c);
-  int probe_mix(int a, int b, int c);
-  int probe_sum4(int a, int b, int c, int d);
-  int probe_missing(int x);
+  external int probe_add(int a, int b);
+  external int probe_add_calls();
+  external int probe_sub(int a, int b);
+  external int probe_mul(int a, int b);
+  external int probe_div(int a, int b);
+  external int probe_neg(int v);
+  external int probe_answer();
+  external int probe_argc0();
+  external int probe_argc1(int a);
+  external int probe_argc3(int a, int b, int c);
+  external int probe_mid(int a, int b, int c);
+  external int probe_mix(int a, int b, int c);
+  external int probe_sum4(int a, int b, int c, int d);
+  external int probe_missing(int x);
 }
 
 /// 同一个库上的第二个接口类。库管理器应按库名复用已加载的库。
@@ -28,8 +28,8 @@ class ProbeView extends NativeLibrary {
 
   static final ProbeView instance = ProbeView();
 
-  int probe_answer();
-  int probe_add(int a, int b);
+  external int probe_answer();
+  external int probe_add(int a, int b);
 }
 
 /// 另一个动态库。
@@ -38,9 +38,9 @@ class EchoLib extends NativeLibrary {
 
   static final EchoLib instance = EchoLib();
 
-  int echo_double(int v);
-  int echo_id(int v);
-  int echo_missing();
+  external int echo_double(int v);
+  external int echo_id(int v);
+  external int echo_missing();
 }
 
 /// 标量、数组、字节和字符串。仍然只绑定这个库的全局符号。
@@ -49,21 +49,21 @@ class TypeLib extends NativeLibrary {
 
   static final TypeLib instance = TypeLib();
 
-  double probe_add_f(double a, double b);
-  bool probe_and(bool a, bool b);
-  bool probe_not(bool v);
-  int probe_sum_ints(List<int> xs);
-  List<int> probe_ints_echo(List<int> xs);
-  double probe_sum_doubles(List<double> xs);
-  List<double> probe_doubles_echo(List<double> xs);
-  bool probe_all_bools(List<bool> xs);
-  List<bool> probe_bools_echo(List<bool> xs);
-  int probe_sum_bytes(Bytes data);
-  Bytes probe_bytes_echo(Bytes data);
-  int probe_text_len(String text);
-  String probe_text_echo(String text);
-  int probe_pack(int n, double x, bool flag, List<int> xs, Bytes data, String text);
-  int probe_unset();
+  external double probe_add_f(double a, double b);
+  external bool probe_and(bool a, bool b);
+  external bool probe_not(bool v);
+  external int probe_sum_ints(List<int> xs);
+  external List<int> probe_ints_echo(List<int> xs);
+  external double probe_sum_doubles(List<double> xs);
+  external List<double> probe_doubles_echo(List<double> xs);
+  external bool probe_all_bools(List<bool> xs);
+  external List<bool> probe_bools_echo(List<bool> xs);
+  external int probe_sum_bytes(Bytes data);
+  external Bytes probe_bytes_echo(Bytes data);
+  external int probe_text_len(String text);
+  external String probe_text_echo(String text);
+  external int probe_pack(int n, double x, bool flag, List<int> xs, Bytes data, String text);
+  external int probe_unset();
 }
 
 /// 单独的库，用来确认单例本身不会加载。
@@ -72,7 +72,7 @@ class TickLib extends NativeLibrary {
 
   static final TickLib instance = TickLib();
 
-  int tick_value();
+  external int tick_value();
 }
 
 /// 路径不存在的库。第一次调用方法时才失败。
@@ -81,7 +81,7 @@ class MissingLib extends NativeLibrary {
 
   static final MissingLib instance = MissingLib();
 
-  int probe_add(int a, int b);
+  external int probe_add(int a, int b);
 }
 
 void section(String name) {

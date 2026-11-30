@@ -1,0 +1,7 @@
+Local: woof (entry)
+Remote: woof (pkg)
+Entity#p1
+Pet: Rex (Entity#p2)
+coreHelper(5)=105
+pkgHelper(5)=210
+done

@@ -7,12 +7,13 @@ part of 'dart_restorer.dart';
 // 直接发射 C11，输出依赖 lib/platform/c/dart2c.h 运行时。
 // ============================================================================
 
-/// 将 Dart Kernel Component 转换为 C++ 源码字符串（单文件模式，向后兼容）
+/// 将 Kernel Component 转换为 C11 源码字符串（单文件模式）。
 ///
 /// 多文件模式请使用 [emitCppFilesFromComponent]：每个用户库（本地文件 /
-/// package: 库）生成一个独立 `.cpp`，并附带共享声明头文件与构建脚本。
-String emitCppFromComponent(Component component) {
-  return CppEmitter().emit(component);
+/// package: 库）生成一个独立 `.c`，并附带共享声明头文件与构建脚本。
+String emitCppFromComponent(Component component,
+    {Map<String, String> sourcePaths = const {}}) {
+  return (CppEmitter()..sourcePaths = sourcePaths).emit(component);
 }
 
 /// 将 Dart Kernel Component 转换为 C 源码字符串（单文件）。
@@ -21,8 +22,9 @@ String emitCppFromComponent(Component component) {
 /// `clang -std=c11 -I lib/platform/c hello.c lib/platform/c/dart2c.c -o hello`
 ///
 /// 类、闭包、集合、异常都降成 C。async 只有 Promise 声明，调度器还没移植。
-String emitCFromComponent(Component component) {
-  return CppEmitter().emit(component);
+String emitCFromComponent(Component component,
+    {Map<String, String> sourcePaths = const {}}) {
+  return (CppEmitter()..sourcePaths = sourcePaths).emit(component);
 }
 
 /// 多文件输出结果清单
@@ -61,10 +63,10 @@ CppEmissionResult emitCppFilesFromComponent(
   String outDir, {
   String? runtimeIncludeDir,
   String? programName,
+  Map<String, String> sourcePaths = const {},
 }) {
-  return CppEmitter()
-      .emitFiles(component, outDir,
-          runtimeIncludeDir: runtimeIncludeDir, programName: programName);
+  return (CppEmitter()..sourcePaths = sourcePaths).emitFiles(component, outDir,
+      runtimeIncludeDir: runtimeIncludeDir, programName: programName);
 }
 
 /// 单个用户库的发射单元：该库的实现代码（函数体/全局定义）与糖函数
@@ -115,6 +117,10 @@ class _CppFinallyContext {
 /// 结构体、虚表、分配和字符串按 C11 发射，运行时是 [dart2c.h]；
 /// 不使用模板、构造函数和 RAII。
 class CppEmitter {
+  /// 调试信息里的源文件路径。键是前端实际打开的文件（`.tc` 会先整理成
+  /// 临时 `.dart`），值是用户看到的路径。空则沿用 Kernel 里的文件路径。
+  Map<String, String> sourcePaths = const {};
+
   /// 前向声明缓冲区
   final StringBuffer _fwdBuf = StringBuffer();
 
@@ -484,7 +490,8 @@ class CppEmitter {
       if (dumpPre != null) {
         File('$dumpPre.${e.fileBase}').writeAsStringSync(preLower);
       }
-      final body = (lowerGeneratedCppToC(preLower, headerDefined: headerDefinedInits));
+      final body = _isolateSourceLines(
+          lowerGeneratedCppToC(preLower, headerDefined: headerDefinedInits));
       writeIfChanged(cppPath, body);
       cppPaths.add(cppPath);
     }
@@ -506,6 +513,11 @@ class CppEmitter {
       buildScript.writeln(')');
       buildScript.write(r'''
 shopt -s nullglob
+if [[ -n "${CFLAGS+x}" ]]; then
+    read -r -a cflags <<< "$CFLAGS"
+else
+    cflags=(-g -O0)
+fi
 compiler="$(command -v "${CC:-clang}")"
 version="$("$compiler" --version)"
 build_dir=.dart2cpp
@@ -551,7 +563,7 @@ base_sig() {
         cksum "$h"
     done
 }
-user_common="$( { base_sig; cksum "$header"; } | cksum )"
+user_common="$( { base_sig; cksum "$header"; printf '%s\n' "${cflags[@]}"; } | cksum )"
 objects=()
 rebuild_business=0
 for source in "${user_sources[@]}"; do
@@ -571,7 +583,7 @@ for source in "${user_sources[@]}"; do
     fi
     if (( rebuild )); then
         printf 'Compiling %s\n' "$source"
-        if ! "$compiler" -std=c11 -fPIC -I "$runtime_dir" -I . -c "$source" -o "$tmp"; then
+        if ! "$compiler" -std=c11 -fPIC "${cflags[@]}" -I "$runtime_dir" -I . -c "$source" -o "$tmp"; then
             rm -f -- "$tmp"
             exit 1
         fi
@@ -613,9 +625,9 @@ if (( relink )); then
     rm -f -- "$link_stamp"
     # 业务库整包链入，避免静态库按需抽取丢掉某个翻译单元的动态初始化。
     if [[ "$(uname -s)" == Darwin ]]; then
-        "$compiler" -o "$program" -Wl,-force_load,"$business_lib" "$runtime_shared"
+        "$compiler" "${cflags[@]}" -o "$program" -Wl,-force_load,"$business_lib" "$runtime_shared"
     else
-        "$compiler" -o "$program" \
+        "$compiler" "${cflags[@]}" -o "$program" \
             -Wl,--whole-archive "$business_lib" -Wl,--no-whole-archive \
             "$runtime_shared" -Wl,-rpath,"$runtime_lib_dir"
     fi
@@ -648,25 +660,11 @@ fi
   }
 
   /// 判断是否是用户库（需要转换的库）。
-  /// `dart:` 库由运行时头文件提供；`package:` 库（多 package 支持）与
-  /// 本地文件库一并参与转换。
-  /// `native_host.dart` 是底层扩展的 Dart 实现，转 C++ 时不发射，
-  /// 调用点落到运行时同名函数。
+  /// `dart:` 库由 C 运行时提供；`package:` 库与本地文件库一并参与转换。
+  /// 宿主 ABI 用 `external` 声明，不单独跳过某个库。
   static bool _isUserLibrary(Library lib) {
     final uri = lib.importUri.toString();
-    if (uri.startsWith('dart:')) return false;
-    if (_isNativeHostLibrary(lib)) return false;
-    return true;
-  }
-
-  /// 底层扩展库：导出 dart2cppHostLoadLibrary，函数体只在 Dart VM 上执行。
-  static bool _isNativeHostLibrary(Library lib) {
-    final uri = lib.importUri.toString();
-    if (!uri.endsWith('/native_host.dart')) return false;
-    for (final proc in lib.procedures) {
-      if (proc.name.text == 'dart2cppHostLoadLibrary') return true;
-    }
-    return false;
+    return !uri.startsWith('dart:');
   }
 
   /// Quote one argument for the generated POSIX shell script.
@@ -884,7 +882,7 @@ fi
     final text = result.toString();
     final dump = Platform.environment['D2C_DUMP_PRELOWER'];
     if (true && dump != null) File(dump).writeAsStringSync(text);
-    return (lowerGeneratedCppToC(text));
+    return _isolateSourceLines(lowerGeneratedCppToC(text));
   }
 
   // ==========================================================================
@@ -3434,9 +3432,9 @@ fi
   // 方法
   // ==========================================================================
 
-  /// 业务库接口上只声明、不实现的方法。方法名即库导出的全局符号，没有类方法。
+  /// `NativeLibrary` 子类上的 `external` 方法。方法名即库导出的全局符号。
   bool _emitNativeBindingForwarder(Procedure proc, Class? classNode) {
-    if (classNode == null || !proc.isNoSuchMethodForwarder || proc.isStatic) {
+    if (classNode == null || !proc.isExternal || proc.isStatic) {
       return false;
     }
     if (proc.isGetter || proc.isSetter || proc.isFactory) return false;
@@ -3699,16 +3697,6 @@ fi
     return false;
   }
 
-  bool _isVmOnlyNativeProcedure(Procedure proc, Class? classNode) {
-    if (classNode == null) return false;
-    if (classNode.name != 'NativeLibrary') return false;
-    if (!classNode.enclosingLibrary.importUri.toString().endsWith('/native_library.dart')) {
-      return false;
-    }
-    final name = proc.name.text;
-    return name == 'noSuchMethod' || name == '_symbolText';
-  }
-
   void _emitCppMethod(String className, String structName, Procedure proc, {Class? classNode}) {
     // 保存并清除外部作用域的变量名映射（每个方法有独立作用域）
     final savedVarNameMappings = Map<String, String>.from(_variableNameMappings);
@@ -3866,17 +3854,8 @@ fi
 
     // 函数体
     final nativeForwarder = _emitNativeBindingForwarder(proc, classNode);
-    final vmOnlyNative =
-        !nativeForwarder && _isVmOnlyNativeProcedure(proc, classNode);
     if (nativeForwarder) {
-      // 子类只声明了全局符号签名。C++ 按槽位直接调用。
-    } else if (vmOnlyNative) {
-      // 这些方法只在 Dart VM 上把签名转到 call。
-      if (proc.name.text == 'noSuchMethod') {
-        _implBuf.writeln('${_pad}return ${('NULL')};');
-      } else {
-        _implBuf.writeln('${_pad}return ${_strLit('')};');
-      }
+      // external 签名：按槽位调用宿主符号，没有方法体。
     } else if (func.body != null) {
       // 对于 getter 函数，尝试检测简单的字段返回模式
       if (!isAsync && proc.isGetter && !proc.isStatic && classNode != null) {
@@ -3897,7 +3876,6 @@ fi
       // sync*/async* 生成器：返回收集的结果列表
       _implBuf.writeln('${_pad}return _result;');
     } else if (!nativeForwarder &&
-        !vmOnlyNative &&
         returnType != 'void' &&
         (func.body == null || _isEmptyBody(func.body!))) {
       // 非 async 方法：如果函数体为空且返回类型不是 void，添加默认返回
@@ -4077,6 +4055,8 @@ fi
   void _emitCppProcedureForwardDecl(Procedure proc) {
     final rawName = proc.name.text;
     if (rawName.contains('&')) return;
+    // external 顶层函数由 C 运行时提供，头文件里已有声明。
+    if (proc.isExternal) return;
 
     final funcName = _cleanName(rawName);
     if (_emittedForwardDecls.any((decl) => decl.contains('$funcName('))) {
@@ -4129,6 +4109,8 @@ fi
     final rawName = proc.name.text;
     // 跳过 mixin 应用类的 lowered 函数（合成类，由 mixin 初始化链处理）
     if (rawName.contains('&')) return;
+    // tc 的 external 顶层函数没有函数体，定义在 C 运行时。
+    if (proc.isExternal) return;
 
     // 保存并清除外部作用域的变量名映射
     final savedVarNameMappings = Map<String, String>.from(_variableNameMappings);
@@ -12125,7 +12107,71 @@ fi
   // 语句生成
   // ==========================================================================
 
+  /// 把接下来的 C 行记到 tc 源码位置上。clang -g 会写进 DWARF，
+  /// lldb 就能在 `.tc` 文件的这一行停下。
+  void _emitSourceLine(TreeNode node, StringBuffer buf) {
+    if (node.fileOffset < 0) return;
+    Location? loc;
+    try {
+      loc = node.location;
+    } catch (_) {
+      return;
+    }
+    if (loc == null || loc.line < 1) return;
+    final raw = _debugPath(loc.file);
+    if (raw.isEmpty || raw.startsWith('dart:')) return;
+    final file = raw.replaceAll('\\', '/').replaceAll('"', r'\"');
+    buf.writeln('#line ${loc.line} "$file"');
+  }
+
+  /// `#line` 只覆盖紧接着的那一行用户代码。后面编译器插入的行改记到
+  /// `<tc-internal>`，避免它们占用下一条 tc 语句的行号。
+  static String _isolateSourceLines(String src) {
+    final lines = src.split('\n');
+    final out = <String>[];
+    var seen = false;
+    var hold = false;
+    for (final line in lines) {
+      final trimmed = line.trimLeft();
+      if (!seen) {
+        out.add(line);
+        if (trimmed.startsWith('#line ')) seen = true;
+        if (seen) hold = true;
+        continue;
+      }
+      if (trimmed.startsWith('#line ')) {
+        hold = true;
+        out.add(line);
+        continue;
+      }
+      if (trimmed.isEmpty || trimmed.startsWith('#')) {
+        out.add(line);
+        continue;
+      }
+      if (hold) {
+        hold = false;
+        out.add(line);
+        continue;
+      }
+      out.add('#line 1 "<tc-internal>"');
+      out.add(line);
+    }
+    return out.join('\n');
+  }
+
+  String _debugPath(Uri uri) {
+    if (uri.scheme == 'file') {
+      final path = uri.toFilePath();
+      return sourcePaths[path] ?? path;
+    }
+    final text = uri.toString();
+    return sourcePaths[text] ?? text;
+  }
+
   void _emitCppStmt(Statement stmt, StringBuffer buf) {
+    if (stmt is! Block && stmt is! EmptyStatement) {
+      _emitSourceLine(stmt, buf);
+    }
     if (stmt is Block) {
       final stmts = stmt.statements;
       for (int i = 0; i < stmts.length; i++) {

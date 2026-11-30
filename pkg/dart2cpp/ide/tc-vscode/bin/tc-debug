@@ -1,0 +1,24 @@
+#!/bin/bash
+# 图形界面启动的编辑器 PATH 里通常没有 nvm / Homebrew 的 node。
+HERE="$(cd "$(dirname "$0")" && pwd)"
+NODE=""
+for c in \
+  "${TC_NODE:-}" \
+  "/Applications/Cursor.app/Contents/Resources/app/resources/helpers/node" \
+  "/opt/homebrew/bin/node" \
+  "/usr/local/bin/node"
+do
+  if [ -n "$c" ] && [ -x "$c" ]; then
+    NODE="$c"
+    break
+  fi
+done
+if [ -z "$NODE" ]; then
+  NODE="$(command -v node 2>/dev/null || true)"
+fi
+if [ -z "$NODE" ]; then
+  echo "找不到 node，tc 调试器无法启动" >&2
+  exit 1
+fi
+export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
+exec "$NODE" "$HERE/../src/debugAdapter.js"

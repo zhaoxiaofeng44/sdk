@@ -1,0 +1,42 @@
+PASS: normal result
+PASS: normal cleanup order
+PASS: nested return result
+PASS: evaluate before both finalizers
+PASS: typed outer catch result
+PASS: typed catch and throw cleanup
+PASS: finally return replaces return
+PASS: overridden return still evaluated
+PASS: finally return replaces throw
+PASS: finally throw replaces exit 0
+PASS: finally throw replaces exit 1
+PASS: cleanup is outside original catch
+PASS: throwing return expression runs finally
+PASS: lexical rethrow context
+PASS: catch rethrow and finally
+PASS: cleanup allocation
+PASS: cleanup allocation
+PASS: first pinned return slot
+PASS: cleanup allocation
+PASS: cleanup allocation
+PASS: second pinned return slot
+PASS: local function, closure and IIFE returns
+PASS: function-local cleanup contexts
+PASS: continue executes for updates; break skips them
+PASS: internal loop does not exit outer finally
+PASS: internal while continue and break
+PASS: outer loop cleanup once
+PASS: labeled exits cross both finalizers
+PASS: finally continue and break replace throw
+PASS: continue switch runs cleanup
+PASS: async failure returns a Future; await preserves kind/message
+PASS: catchError recovery preserves kind/message
+PASS: async return after finally
+PASS: async return expression order
+PASS: async finally throw replaces completion
+PASS: both async early return and fallthrough complete
+PASS: async member preserves kind/message
+PASS: async mixin preserves kind/message
+PASS: async closure returns failure after finally
+PASS: async local function
+PASS: async IIFE
+ALL exception semantics checks passed

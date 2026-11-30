@@ -2498,8 +2498,10 @@ Map<String, String> _localsIn(String text) {
     'case',
     'const',
   };
+  // `#line` 插在语句之间。空白要能跨过这些指令，否则局部变量类型会丢。
   final re = RegExp(
-      r'(?:^|[(;{},])\s*(?:const\s+)?([A-Za-z_]\w*(?:\s*\*+)?)\s+([A-Za-z_]\w*)\b');
+      r'(?:^|[(;{},])(?:[ \t]*#[^\n]*\n|\s)*?(?:const\s+)?([A-Za-z_]\w*(?:\s*\*+)?)\s+([A-Za-z_]\w*)\b',
+      multiLine: true);
   for (final m in re.allMatches(text)) {
     final type = m[1]!.replaceAll(RegExp(r'\s+'), '');
     final name = m[2]!;

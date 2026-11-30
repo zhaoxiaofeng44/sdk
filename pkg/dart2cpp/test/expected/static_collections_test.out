@@ -1,0 +1,33 @@
+--- List Tests ---
+  OK Fixed size List
+  OK List.from
+  OK List add/removeAt
+  OK List indexOf/contains
+  OK Empty List
+  OK List map
+  OK List where
+  OK List reduce
+  OK List first/last
+  OK List toString
+
+--- Map Tests ---
+  OK Empty Map
+  OK Map literal
+  OK Map operator[]=
+  OK Map containsKey/containsValue
+  OK Map remove
+  OK Map keys/values
+  OK Map null for missing key
+  OK Map forEach
+
+--- Set Tests ---
+  OK Empty Set
+  OK Set with deduplication
+  OK Set add uniqueness
+  OK Set remove
+  OK Set union
+  OK Set intersection
+  OK Set difference
+  OK Set forEach
+
+All static collection tests passed!

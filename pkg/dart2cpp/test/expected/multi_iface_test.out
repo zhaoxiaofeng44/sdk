@@ -1,0 +1,11 @@
+=== multi_iface_test ===
+RENDER
+JSON
+RENDER
+JSON
+NOTE:hi
+{"text":"hi"}
+true
+true
+false
+=== done ===

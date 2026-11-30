@@ -1,0 +1,107 @@
+{
+  "name": "tc-lang",
+  "displayName": "tc",
+  "description": "tc 语言：Dart 语法，断点走 C 调试器（lldb），并用分析器做代码检查。",
+  "version": "0.1.0",
+  "publisher": "tc",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Programming Languages", "Debuggers", "Linters"],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onLanguage:tc",
+    "onDebugResolve:tc",
+    "onDebugInitialConfigurations:tc",
+    "workspaceContains:**/*.tc"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tc",
+        "aliases": ["tc", "tc"],
+        "extensions": [".tc"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tc",
+        "scopeName": "source.tc",
+        "path": "./syntaxes/tc.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "tc",
+      "properties": {
+        "tc.compilerRoot": {
+          "type": "string",
+          "description": "dart2cpp 仓库根目录，里面要有 tool/tc.dart。留空则从源文件向上找。"
+        },
+        "tc.dart": {
+          "type": "string",
+          "default": "dart",
+          "description": "用来跑编译器和分析器的 dart 可执行文件。"
+        },
+        "tc.lldbDap": {
+          "type": "string",
+          "description": "lldb-dap 的路径。留空则用 xcrun --find lldb-dap。"
+        }
+      }
+    },
+    "breakpoints": [
+      { "language": "tc" }
+    ],
+    "debuggers": [
+      {
+        "type": "tc",
+        "label": "tc",
+        "languages": ["tc"],
+        "program": "./bin/tc-debug",
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "入口 .tc 文件。",
+                "default": "${file}"
+              },
+              "cwd": {
+                "type": "string",
+                "description": "程序运行目录。",
+                "default": "${workspaceFolder}"
+              },
+              "args": {
+                "type": "array",
+                "description": "传给 main 的参数。tc 运行时目前不读命令行参数，这里留给以后。",
+                "items": { "type": "string" },
+                "default": []
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "在 main 入口停下。",
+                "default": false
+              },
+              "compilerRoot": {
+                "type": "string",
+                "description": "dart2cpp 根目录。",
+                "default": "${workspaceFolder}"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "tc",
+            "request": "launch",
+            "name": "Debug tc",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}",
+            "compilerRoot": "${workspaceFolder}"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
-# Dart2Cpp Project
+# tc (dart2cpp)
 
-This project implements a Dart-to-C11 compiler that lowers Dart Kernel AST into procedural C with OOP lowering transformations.
+tc is a Dart-syntax language that runs only by lowering Kernel AST into procedural C. The Dart frontend is used to parse; tc programs are not executed on the Dart VM. Host bindings are `external` methods, implemented by the C runtime.
 
 ## Project Structure
 
@@ -88,7 +88,7 @@ dart test/run_all_restorer_tests.dart
 ```
 
 Runtime verification (compile & run generated programs under ASan/UBSan,
-output diffed against `dart run`):
+output diffed against `test/expected`):
 
 ```bash
 ./test/run_all_c_tests.sh
@@ -101,7 +101,7 @@ GC/leak verification (exit-time residual measurement + ASan):
 ```
 
 Multi-file / multi-package emission (per-library `.c` + shared header, runtime
-output diffed against `dart run`, incremental build regression):
+output diffed against `expected.out`, incremental build regression):
 
 ```bash
 dart test/run_multifile_tests.dart
@@ -140,7 +140,7 @@ runtime-provided), a shared `<program>.h`, and a `build.sh`. Key mechanisms:
 
 ## Development Tools
 
-- `dart tool/convert_dual.dart <src.dart> <out_dir> [--single] [--packages=<pc>]` — convert Dart to C (default: multi-file)
+- `dart tool/tc.dart <src.tc> <out_dir> [--single] [--packages=<pc>]` — compile tc to C (default: multi-file). `.tc` is staged for the Dart parser; `tool/convert_dual.dart` calls the same driver.
 - `dart tool/gen_cpp.dart [test_name]` — generate C to /tmp for inspection
 - `dart tool/inspect_kernel.dart <dill> <class>` — inspect Kernel AST
 

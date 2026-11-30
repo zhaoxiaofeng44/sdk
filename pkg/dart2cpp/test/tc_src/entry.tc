@@ -1,0 +1,5 @@
+import 'util.tc';
+
+void main() {
+  print(add(2, 40));
+}
